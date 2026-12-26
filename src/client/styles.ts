@@ -340,6 +340,17 @@ export const STYLE_CSS = `
 	color: var(--dsw-alias-label-primary);
 }
 
+/* Provider selector: one checkbox row per registered provider. */
+.dch-providerList {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 12px;
+	border: 0.5px solid var(--dsw-alias-border-l4);
+	border-radius: var(--dsw-radius-md);
+	background: var(--dsw-alias-bg-layer-3);
+}
+
 .dch-control:focus-visible {
 	outline: none;
 	border-color: var(--dsw-alias-state-business-primary);

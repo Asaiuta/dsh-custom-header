@@ -15,7 +15,7 @@
  *     `x-opencode-*`), which the `opencode_zen` profile supplies.
  *
  * These are applied only when all three hold: `opencodeZenFree` is enabled,
- * the resolved profile is `opencode_zen` (host in gatewayHosts), and the body's
+ * the resolved profile is `opencode_zen` (provider listed in providers), and the body's
  * model id is a known free one.
  *
  * The gate asks that the two names be *offered*, so the stubs are **appended**

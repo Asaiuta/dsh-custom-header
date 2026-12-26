@@ -13,13 +13,14 @@
  *
  * Safety: a rewrite applies ONLY when
  *   1. the profile is not `off`,
- *   2. the request hostname is listed in `config.gatewayHosts`, and
+ *   2. the request's provider route key is listed in `config.providers`, and
  *   3. the pathname matches a configured `urlRewrites` rule.
  * Everything else passes through untouched.
  */
 
 import type { FetchMiddleware } from './fetch-pipeline.ts'
-import { hostMatchesGatewayHosts } from './profiles.ts'
+import { providerMatchesAllowlist } from './profiles.ts'
+import { providerOf } from './session-context.ts'
 
 export type UrlRewriteTarget =
 	| string // new pathname (e.g. "/v1/messages")
@@ -33,8 +34,10 @@ export type UrlRewriteTarget =
 export interface UrlRewriteContext {
 	/** Set to false when the profile is "off" — disables all rewriting. */
 	enabled: boolean;
-	/** Only hosts listed here may be rewritten (from config.gatewayHosts). */
-	hosts: string[];
+	/** Only requests from providers listed here may be rewritten (from config.providers). */
+	providers: string[];
+	/** Request provider route key; when omitted the middleware reads it from the scope. */
+	provider?: string;
 	/** pathname (exact or suffix match, prefix when the key ends with "*") → target. */
 	rewrites: Record<string, UrlRewriteTarget>;
 }
@@ -135,10 +138,9 @@ export function rewriteUrlIfNeeded(
 	ctx: UrlRewriteContext,
 ): Parameters<typeof fetch>[0] {
 	if (!ctx.enabled) return input;
-	if (ctx.hosts.length === 0) return input;
+	if (!providerMatchesAllowlist(ctx.provider, ctx.providers)) return input;
 	const url = urlOf(input);
 	if (!url) return input;
-	if (!hostMatchesGatewayHosts(url.hostname, ctx.hosts)) return input;
 
 	const rule = rewritePath(url.pathname, ctx.rewrites);
 	if (rule.pathname === url.pathname && rule.appendQuery === undefined) return input;
@@ -151,7 +153,7 @@ export function createUrlRewriteMiddleware(
 	getContext: () => UrlRewriteContext,
 ): FetchMiddleware {
 	return async ({ input, init, next }) => {
-		const rewritten = rewriteUrlIfNeeded(input, getContext());
+		const rewritten = rewriteUrlIfNeeded(input, { ...getContext(), provider: providerOf() });
 		return next(rewritten, init);
 	};
 }

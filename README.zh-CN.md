@@ -7,7 +7,8 @@
 无论归哪个插件持有——的请求都从这条链上流过：
 
 - **注入**客户端身份头（`User-Agent`、`Originator`、`X-Claude-Code-Session-Id`、
-  `x-opencode-*` 等），预设头集仿照真实 Codex / Claude Code / opencode 客户端
+  `x-opencode-*` 等），预设头集仿照真实 Codex / Claude Code / opencode /
+  Google Antigravity 客户端
 - **剥离** `X-Stainless-*` 运行时指纹头
 - **重写**请求 URL（路径匹配 + `appendQuery`）
 - **补丁**请求体：Anthropic Messages 的 identity / billing system 块 +
@@ -26,9 +27,11 @@
 看起来像客户端 X」——无论这些请求来自哪个插件——所以它需要的是一个不持有任何
 路由的席位。fetch 层就是那个席位：它拦在传输层，而所有适配器本来就都走传输层。
 
-fetch 席位的代价是：识别一个请求只能靠 URL（永远看不到它是哪个 provider 发的）。
-因此 `gatewayHosts` 白名单成为唯一的安全边界：**所有预设——包括固定预设——都只作用于
-命中白名单主机的请求**，白名单为空即完全无操作。
+fetch 席位的代价是：仅靠 URL 识别不出请求来自哪个 provider；因此插件在
+`llm/stream` 包装层把 `options.provider` 绑定进请求作用域，并以 `providers`
+白名单作为唯一安全边界：**所有预设——包括固定预设——都只作用于勾选 provider 的请求**，
+白名单为空即完全无操作。`llm/stream` 之外的请求（如模型探测）没有 provider 作用域，
+一律不碰。
 
 ## 工作机制
 
@@ -37,7 +40,7 @@ fetch 席位的代价是：识别一个请求只能靠 URL（永远看不到它�
 
 | 优先级 | 中间件 | 做什么 |
 |---|---|---|
-| 5 | `url-rewrite` | 路径匹配 + `appendQuery` / 替换，按主机门控 |
+| 5 | `url-rewrite` | 路径匹配 + `appendQuery` / 替换，按 provider 门控 |
 | 6 | `header-strip` | 按预设要求剥离 `X-Stainless-*` 与运行时指纹头 |
 | 7 | `header-inject` | 注入解析出的预设身份头 + `extraHeaders` |
 | 8 | `body-patch` | Anthropic 身份 body 补丁；opencode Zen `/zen` → `/inference` + `bash`/`read` 工具桩（仅免费模型） |
@@ -83,7 +86,7 @@ fetch 席位的代价是：识别一个请求只能靠 URL（永远看不到它�
 | 页面控件 + 字段规格 | `client/fields.tsx` |
 | 页面样式表 | `client/styles.ts` |
 
-安全默认：`profile: "off"`，或 `gatewayHosts` 为空——两种情况都什么都不做：
+安全默认：`profile: "off"`，或 `providers` 为空——两种情况都什么都不做：
 不注入、不剥离、不重写、不补丁。
 
 ## 预设（profiles）
@@ -93,19 +96,25 @@ fetch 席位的代价是：识别一个请求只能靠 URL（永远看不到它�
 | Profile | 发送的头 |
 |---|---|
 | `codex_desktop` | `codex_app/1.2026.0628 (Windows NT 10.0; Win64; x64)` + `Originator: codex_app` |
-| `codex_official` | `codex_cli_rs/0.147.0 (Windows 10.0.19045; x86_64) WindowsTerminal` + `Originator: codex_cli_rs` |
 | `codex_tui` | `codex-tui/0.147.0 (…; x86_64) WindowsTerminal` + `Originator: codex-tui` |
 | `codex_claude_plugin` | `Claude Code/0.5.0 (Macos 15.5; arm64) iTerm2.app` + `Originator: Claude Code` |
 | `pi_agent` | `pi-coding-agent/1.0` + `Originator: pi`（需要服务器侧同时放行该身份） |
 | `claude_code_messages` | `claude-cli/2.1.220 (external, sdk-cli)` + `X-Claude-Code-Session-Id` + 完整 `anthropic-beta` + body（JSON `user_id` / system 块） |
 | `opencode_zen` | `opencode/1.19.0 ai-sdk/...` UA + `x-opencode-client/project/session/session-id/request`（`ses_` 降序 id） |
-| `auto` | 命中主机时：Anthropic `/v1/messages` 路径 → Claude 头集；其余 → `codexFallback` |
+| `antigravity` | `antigravity/hub/2.24.0 (aidev_client; os_type=windows; arch=amd64; cl=1000335682)` UA + `X-Goog-Api-Client: gl-node/22.21.1` + `Accept: text/event-stream`；剥离 `x-goog-api-key` / `client-metadata` / `x-goog-user-project` 及 `X-Stainless-*` 集合 |
+| `auto` | 勾选 provider 的请求：Anthropic `/v1/messages` 路径 → Claude 头集；其余 → `codexFallback` |
 | `off` | 不修改 |
 
-所有预设——包括固定预设——都受 `gatewayHosts` 门控。Codex 头值已对照
+所有预设——包括固定预设——都受 `providers` 门控。Codex 头值已对照
 openai/codex 开源源码验证（见下文「真实性核对」）；opencode 的 `Identifier`
 id 方案（`msg_` 升序 / `ses_` 降序，`hex12` + base62）与 Claude Code 2.1.220
 头集按真实格式重建。
+
+`antigravity` 预设**只改请求头**：请求本身仍按 provider 配置的协议发出
+（OpenAI/Anthropic 格式），适用于「校验客户端身份」的网关，或已自行完成协议
+翻译的 provider 插件。直连 `cloudcode-pa.googleapis.com` 还需要 Gemini 请求
+信封与 OAuth bearer token——这两样都超出 header 插件的职责，见
+「已知残留与限制」。
 
 ## 真实性核对（Codex 预设）
 
@@ -114,19 +123,31 @@ Codex 身份字段逐项对照一手来源：
 - **`Originator: codex_cli_rs`** —— openai/codex 源码实锤：
   `codex-rs/login/src/auth/default_client.rs` 中
   `DEFAULT_ORIGINATOR = "codex_cli_rs"`（另有 codex-tui / codex_vscode）。
-- **codex_official 的 UA 构造** —— 同文件 `get_codex_user_agent()`：
+- **codex-tui 身份** —— CLI 有多个第一方前端：`is_first_party_originator`
+  白名单含 `codex-tui` 与 `codex_vscode`，交互式 `codex` 会话自称
+  `client_name: "codex-tui"`（`tui/src/lib.rs`），实际发 `codex-tui/…` UA +
+  `Originator: codex-tui`；预设 `codex_tui` 覆盖该身份。
+- **codex-tui 的 UA 构造** —— 同文件 `get_codex_user_agent()`：
   `{originator}/{版本} ({os_type} {os_version}; {arch}) {终端token}`，终端
   token 来自 `codex-rs/terminal-detection/src/lib.rs`（Windows Terminal →
   `WindowsTerminal`，TERM 环境 → `xterm-256color` 等）。写死的 `terminal`
   尾部不存在于任何真实 Codex 构建，已替换。版本为当前最新 `0.147.0`
   （rust-v0.147.0，2026-08-07 发布）。
-- **codex_cli_rs 与 codex-tui 的区分** —— CLI 有多个第一方前端，交互式
-  `codex` 会话实际发 `codex-tui/…` UA + `Originator: codex-tui`；预设
-  `codex_official`（headless/默认）与 `codex_tui`（交互 TUI）覆盖两种形态。
 - **`codex_app/` + `Originator: codex_app`** —— 桌面壳闭源；完整 UA 为实测值，
   可用 `codexDesktopVersion` 覆盖。
 - **codex_claude_plugin** —— Claude Code UA 格式，`0.5.0` 是真实旧版本；
   服务端只匹配前缀，保守取值。
+- **Antigravity UA** —— 模板
+  `antigravity/hub/{version} (aidev_client; os_type={os}; arch={arch}; cl={changelist})`
+  与 `2.24.0` ↔ `cl=1000335682` 的版本/changelist 配对、
+  `X-Goog-Api-Client: gl-node/22.21.1`，以及「OAuth 内容请求不得携带
+  `x-goog-api-key` / `Client-Metadata` / `x-goog-user-project`」的规则，来自
+  维护中的 Antigravity 协议逆向项目
+  （`NoeFabris/opencode-antigravity-auth`：`src/constants.ts` +
+  `docs/ANTIGRAVITY_API_SPEC.md`）；真实 IDE 的网络指纹是 `antigravity/` UA
+  前缀。实测的平台段是 `os_type=darwin; arch=arm64`——这里的 Windows 段按模板
+  推导（`os_type=windows; arch=amd64`），与 Codex 预设钉死 Windows 的做法一致。
+  覆盖版本号时，没有已知 changelist 的版本省略 `cl` 尾段而不是编造一个。
 
 ## 安装
 
@@ -147,13 +168,14 @@ dsh plugin add dsh-custom-header
 
 ```yaml
 dsh-custom-header:
-  profile: auto             # auto | off | codex_desktop | codex_official | codex_tui | codex_claude_plugin | pi_agent | claude_code_messages | opencode_zen
-  gatewayHosts:
-    - gateway.example.com   # 白名单：所有预设都只碰这些主机；子域自动匹配；留空 = 无操作
+  profile: auto             # auto | off | codex_desktop | codex_tui | codex_claude_plugin | pi_agent | claude_code_messages | opencode_zen | antigravity
+  providers:
+    - anyrouter2           # 白名单：所有预设都只作用于这些 provider（路由键）；留空 = 无操作
   codexFallback: codex_desktop
   codexCliVersion: 0.147.0
   codexDesktopVersion: 1.2026.0628
   claudeCliVersion: 2.1.220
+  antigravityVersion: 2.24.0
   # anthropicBeta: "claude-code-20250219,interleaved-thinking-2025-05-14,…"  # anthropic-beta 头（claude_code_messages）
   opencodeVersion: 1.19.0
   opencodeClient: cli
@@ -168,7 +190,9 @@ dsh-custom-header:
 ```
 
 provider 自身的 base URL 照常指向网关即可——本插件从不碰 provider 配置，
-它拦截的是 provider 发出的请求。
+它拦截的是 provider 发出的请求。`providers` 在设置页里是 **Provider 选择器**：
+页面通过 `ctx.remote.llm.listProviders()` 列出当前已注册的 provider 路由（显示名 + id），
+勾选即写入 `providers`，不必手填 id。
 
 ## 配置页
 
@@ -181,22 +205,23 @@ provider 自身的 base URL 照常指向网关即可——本插件从不碰 pro
 
 | 页面 | 字段 |
 | --- | --- |
-| 身份与网关 | `gatewayHosts`、`codexFallback`、`claudeSystemBlock` |
-| 版本与请求头 | `claudeCliVersion`、`codexCliVersion`、`codexDesktopVersion`、`anthropicBeta`、`opencodeVersion`、`opencodeClient`、`opencodeProject`、`opencodeZenFree` |
+| 身份与网关 | `providers`、`codexFallback`、`claudeSystemBlock` |
+| 版本与请求头 | `claudeCliVersion`、`codexCliVersion`、`codexDesktopVersion`、`anthropicBeta`、`opencodeVersion`、`opencodeClient`、`opencodeProject`、`opencodeZenFree`、`antigravityVersion` |
 | 高级 | `extraHeaders`、`urlRewrites` |
 
 「身份与网关」页顶部是**场景选择器**，不是字段清单。准确的字段名描述的是**配置**，
-描述不了**意图**：没人是为了设置 `gatewayHosts` 来的，是为了让 **Codex / Claude
-Code / opencode / pi** 连上自己的网关。每个 tab 就是一种意图，选中它会暂存一个
-`profile`，让这个意图成为事实：
+描述不了**意图**：没人是为了设置 `providers` 来的，是为了让 **Codex / Claude
+Code / opencode / pi / Google Antigravity** 连上自己的网关。每个 tab 就是一种
+意图，选中它会暂存一个 `profile`，让这个意图成为事实：
 
 | 场景 | 暂存 `profile` |
 | --- | --- |
 | 自动 | `auto` |
-| Codex | `codex_official` / `codex_tui` / `codex_desktop` / `codex_claude_plugin`（二级选择） |
+| Codex | `codex_tui` / `codex_desktop` / `codex_claude_plugin`（二级选择） |
 | Claude | `claude_code_messages` |
 | pi | `pi_agent` |
 | opencode | `opencode_zen` |
+| Antigravity | `antigravity` |
 | 关闭 | `off` |
 
 只有当前页面的字段会被渲染，所以每个字段在页面上只挂载一次，每个控件的 DOM id
@@ -277,6 +302,12 @@ ctx.dshCustomHeader.status()                      // 诊断快照
   `url-rewrite.ts` 的原因。
 - **请求体补丁需要可重读的 body**：body-patch 中间件会缓冲 JSON 请求体
   （并重算 `content-length`）；非 JSON 或流式的请求体原样放行。
+- **Antigravity 模式只改请求头**：`/v1internal` Code Assist 协议要求 Gemini
+  请求信封（`{project, model, request, userAgent: "antigravity", requestId:
+  "agent-*"}`）与 OAuth bearer token；往信封里翻译属于协议适配而非 header
+  注入，鉴权是 provider 的职责。请把 antigravity 预设指向「接受
+  OpenAI/Anthropic 格式且校验客户端身份」的网关，或指向已会说该协议的
+  provider 插件。
 
 ## 开发
 
@@ -285,7 +316,7 @@ npm install
 npm run typecheck   # tsc 对着 stubs/ 检查，不是 node_modules —— 见下
 npm run build       # esbuild → lib/index.js + lib/client.js；tsc → lib/types（声明文件）
 npm run check       # typecheck + build
-node tests/smoke.mjs  # 本地假网关；9 场景 31 断言
+node tests/smoke.mjs  # 本地假网关；12 场景 62 断言
 ```
 
 `tests/smoke.mjs` 也支持在不碰 `lib/` 的情况下测一个构建产物（桌面端在跑、

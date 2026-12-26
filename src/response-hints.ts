@@ -46,7 +46,7 @@ export function format403Hint(options: {
 		].join(" ");
 	}
 	if (message && looksLikeClientRestrictionJson(message)) {
-		return `gateway client check failed (profile ${profile ?? "auto"}): try codex_desktop (Desktop) or codex_official / claude_code_messages.`;
+		return `gateway client check failed (profile ${profile ?? "auto"}): try codex_desktop (Desktop) or codex_tui / claude_code_messages.`;
 	}
 	return "403: if the body is HTML it is Cloudflare; if JSON, switch the dsh-custom-header profile (recommended: codex_desktop).";
 }

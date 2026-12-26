@@ -23,6 +23,7 @@
  * | one-line text | `SettingsValueField` | host |
  * | 2–4 fixed values | `SegmentedControl` | host |
  * | boolean | `Switch` | host |
+ * | provider list | `Checkbox` list | host checkbox, page markup |
  * | string list / JSON object | `textarea` | this file |
  *
  * `SettingsValueField` draws the whole row — label, overridden badge, reset,
@@ -39,7 +40,7 @@
  */
 
 import type { ChangeEvent } from 'react'
-import { SegmentedControl, SettingsValueField, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Checkbox, SegmentedControl, SettingsValueField, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { CodexFallbackId } from '../types.ts'
 import type { CustomHeaderKey } from './locales.ts'
 import { CODEX_VARIANT_LABELS } from './scenarios.ts'
@@ -73,7 +74,20 @@ export interface FieldOption {
  * can only stage an edit to a field it was constructed with, and `profile` is
  * written by the scenario picker rather than by a control of its own.
  */
-export type FieldKind = 'value' | 'segmented' | 'switch' | 'textarea' | 'hidden'
+export type FieldKind = 'value' | 'segmented' | 'switch' | 'providers' | 'textarea' | 'hidden'
+
+/** One provider route as the host reports it (`llm/listProviders`). */
+export interface ProviderOption {
+	id: string
+	name: string
+}
+
+/** The provider directory as the page last loaded it. */
+export interface ProvidersState {
+	status: 'loading' | 'ready' | 'error'
+	items: readonly ProviderOption[]
+	error?: string
+}
 
 /** A row in the form. */
 export interface FieldDef {
@@ -188,7 +202,7 @@ export function enumField(field: string, allowed: readonly string[]): FieldSpec 
 }
 
 /**
- * The four Codex profiles, as the options of the `codexFallback` row —
+ * The three Codex profiles, as the options of the `codexFallback` row —
  * "which identity should `auto` fall back to for non-Anthropic paths".
  *
  * Derived from the one name table in `scenarios.ts`; the Codex scenario stages
@@ -204,13 +218,13 @@ const CODEX_VARIANTS: readonly FieldOption[] = (Object.keys(CODEX_VARIANT_LABELS
 const PROFILE_IDS = [
 	'auto',
 	'off',
-	'codex_official',
 	'codex_tui',
 	'codex_desktop',
 	'codex_claude_plugin',
 	'pi_agent',
 	'claude_code_messages',
 	'opencode_zen',
+	'antigravity',
 ] as const
 
 const CLAUDE_SYSTEM_MODES: readonly FieldOption[] = [
@@ -230,12 +244,10 @@ export const FIELDS: readonly FieldDef[] = [
 
 	{ field: 'codexFallback', label: 'codexFallback', hint: 'codexFallbackHint', kind: 'segmented', options: CODEX_VARIANTS, spec: (field) => enumField(field, CODEX_VARIANTS.map((option) => option.value)) },
 	{
-		field: 'gatewayHosts',
-		label: 'gatewayHosts',
-		hint: 'gatewayHostsHint',
-		kind: 'textarea',
-		rows: 3,
-		help: { label: 'helpLabel', content: 'gatewayHostsHelp' },
+		field: 'providers',
+		label: 'providers',
+		hint: 'providersHint',
+		kind: 'providers',
 		spec: linesField,
 	},
 	{
@@ -285,6 +297,14 @@ export const FIELDS: readonly FieldDef[] = [
 		hint: 'versionHint',
 		kind: 'value',
 		help: { label: 'helpLabel', content: 'versionHelp' },
+		spec: textField,
+	},
+	{
+		field: 'antigravityVersion',
+		label: 'antigravityVersion',
+		hint: 'versionHint',
+		kind: 'value',
+		help: { label: 'helpLabel', content: 'antigravityHelp' },
 		spec: textField,
 	},
 	{ field: 'opencodeClient', label: 'opencodeClient', hint: 'opencodeHeaderHint', kind: 'value', spec: textField },
@@ -377,6 +397,7 @@ export function Field(props: {
 	t: (key: CustomHeaderKey) => string
 	onEdit: (field: string, text: string) => void
 	onReset: (field: string) => void
+	providers?: ProvidersState
 }): JSX.Element {
 	const { def, view, disabled, t } = props
 	const id = `dsh-custom-header-${def.field}`
@@ -389,6 +410,46 @@ export function Field(props: {
 	const hint = invalid
 		? <p className="dch-invalid">{t('invalid')}</p>
 		: <p className="dch-hint">{t(def.hint)}</p>
+
+	if (def.kind === 'providers') {
+		const providersState: ProvidersState = props.providers ?? { status: 'loading', items: [] }
+		const selected = new Set(text.split('\n').map((line) => line.trim()).filter((line) => line.length > 0))
+		const stale: ProviderOption[] = [...selected]
+			.filter((id) => !providersState.items.some((item) => item.id === id))
+			.map((id) => ({ id, name: id }))
+		const rows: ProviderOption[] = [...providersState.items, ...stale]
+		const toggle = (id: string, next: boolean) => {
+			const nextIds = rows
+				.filter((row) => (row.id === id ? next : selected.has(row.id)))
+				.map((row) => row.id)
+			props.onEdit(def.field, nextIds.join('\n'))
+		}
+		return (
+			<div className="dch-field">
+				<FieldHead def={def} view={view} disabled={disabled} t={t} onReset={props.onReset} />
+				{providersState.status === 'error' ? (
+					<p className="dch-invalid">{providersState.error ?? t('providersError')}</p>
+				) : providersState.status === 'loading' ? (
+					<p className="dch-hint">{t('providersLoading')}</p>
+				) : rows.length === 0 ? (
+					<p className="dch-hint">{t('providersEmpty')}</p>
+				) : (
+					<div className="dch-providerList" role="group" aria-label={t(def.label)}>
+						{rows.map((row) => (
+							<Checkbox
+								key={row.id}
+								checked={selected.has(row.id)}
+								label={row.name === row.id ? row.id : `${row.name} (${row.id})`}
+								disabled={disabled}
+								onChange={(next: boolean) => { toggle(row.id, next) }}
+							/>
+						))}
+					</div>
+				)}
+				{hint}
+			</div>
+		)
+	}
 
 	if (def.kind === 'value') {
 		return (

@@ -8,29 +8,31 @@
  * Typert Remote channel. Every field optional; defaults fill the rest.
  */
 import z from '@deepseek-ai/schemastery'
-import { DEFAULT_ANTHROPIC_BETA, DEFAULT_CLAUDE_CLI_VERSION, DEFAULT_CODEX_CLI_VERSION, DEFAULT_CODEX_DESKTOP_VERSION, DEFAULT_OPENCODE_VERSION } from './defaults.ts'
+import { DEFAULT_ANTHROPIC_BETA, DEFAULT_ANTIGRAVITY_VERSION, DEFAULT_CLAUDE_CLI_VERSION, DEFAULT_CODEX_CLI_VERSION, DEFAULT_CODEX_DESKTOP_VERSION, DEFAULT_OPENCODE_VERSION } from './defaults.ts'
 import type { CodexFallbackId, GatewayClientProfileId } from './types.ts'
 import { isCodexFallbackId, isGatewayClientProfileId } from './types.ts'
 import type { UrlRewriteTarget } from './url-rewrite.ts'
 
 /** Deployment configuration. Every field optional; defaults fill the rest. */
 export interface CustomHeaderConfig {
-	/** auto | off | codex_desktop | codex_official | codex_tui | codex_claude_plugin | pi_agent | claude_code_messages | opencode_zen */
+	/** auto | off | codex_desktop | codex_tui | codex_claude_plugin | pi_agent | claude_code_messages | opencode_zen | antigravity */
 	profile?: GatewayClientProfileId;
-	/** The gateway's hostnames: the single safety boundary gating every profile (fixed ones included). Empty = no-op. */
-	gatewayHosts?: string[];
+	/** Provider route keys (`GenerateOptions.provider`) this plugin may touch: the single safety boundary gating every profile (fixed ones included). Empty = no-op. */
+	providers?: string[];
 	/** Which system block the Claude body patch injects: the agent identity prompt ("identity") or the billing header block ("billing"). */
 	claudeSystemBlock?: 'identity' | 'billing';
 	/** Override claude-cli/x.y.z (default 2.1.220). */
 	claudeCliVersion?: string;
 	/** Override anthropic-beta header for the Claude profile. */
 	anthropicBeta?: string;
-	/** Override codex_cli_rs/x.y.z (default 0.147.0). */
+	/** Override codex-tui/x.y.z (default 0.147.0). */
 	codexCliVersion?: string;
 	/** Override codex_app/x.y.z (default 1.2026.0628). */
 	codexDesktopVersion?: string;
 	/** Override opencode/x.y.z (default 1.19.0). */
 	opencodeVersion?: string;
+	/** Override antigravity/hub/x.y.z (default 2.24.0). */
+	antigravityVersion?: string;
 	/** x-opencode-client value (default "cli"). */
 	opencodeClient?: string;
 	/** x-opencode-project value (default "global"). */
@@ -39,7 +41,7 @@ export interface CustomHeaderConfig {
 	opencodeZenFree?: boolean;
 	/** Merged after profile headers (all profiles). */
 	extraHeaders?: Record<string, string>;
-	/** Auto profile: which Codex identity non-Anthropic paths fall back to (default codex_official). */
+	/** Auto profile: which Codex identity non-Anthropic paths fall back to (default codex_tui). */
 	codexFallback?: CodexFallbackId;
 	/** URL rewrites applied to the gateway endpoint path. */
 	urlRewrites?: Record<string, string | UrlRewriteTarget>;
@@ -48,13 +50,14 @@ export interface CustomHeaderConfig {
 /** Every field resolved. */
 export interface ResolvedCustomHeaderConfig {
 	profile: GatewayClientProfileId;
-	gatewayHosts: string[];
+	providers: string[];
 	claudeSystemBlock: 'identity' | 'billing';
 	claudeCliVersion: string;
 	codexCliVersion: string;
 	codexDesktopVersion: string;
 	anthropicBeta: string;
 	opencodeVersion: string;
+	antigravityVersion: string;
 	opencodeClient: string;
 	opencodeProject: string;
 	opencodeZenFree: boolean;
@@ -65,18 +68,19 @@ export interface ResolvedCustomHeaderConfig {
 
 export const CUSTOM_HEADER_DEFAULTS: ResolvedCustomHeaderConfig = {
 	profile: 'auto',
-	gatewayHosts: [],
+	providers: [],
 	claudeSystemBlock: 'identity',
 	claudeCliVersion: DEFAULT_CLAUDE_CLI_VERSION,
 	codexCliVersion: DEFAULT_CODEX_CLI_VERSION,
 	codexDesktopVersion: DEFAULT_CODEX_DESKTOP_VERSION,
 	anthropicBeta: DEFAULT_ANTHROPIC_BETA,
 	opencodeVersion: DEFAULT_OPENCODE_VERSION,
+	antigravityVersion: DEFAULT_ANTIGRAVITY_VERSION,
 	opencodeClient: 'cli',
 	opencodeProject: 'global',
 	opencodeZenFree: false,
 	extraHeaders: {},
-	codexFallback: 'codex_official',
+	codexFallback: 'codex_tui',
 	urlRewrites: {},
 }
 
@@ -130,13 +134,14 @@ function mergeRaw(
 ): ResolvedCustomHeaderConfig {
 	const next: ResolvedCustomHeaderConfig = { ...base, extraHeaders: { ...base.extraHeaders } }
 	if (typeof raw.profile === 'string' && isGatewayClientProfileId(raw.profile)) next.profile = raw.profile
-	if (raw.gatewayHosts !== undefined) next.gatewayHosts = cleanStringList(raw.gatewayHosts)
+	if (raw.providers !== undefined) next.providers = cleanStringList(raw.providers)
 	if (raw.claudeSystemBlock === 'identity' || raw.claudeSystemBlock === 'billing') next.claudeSystemBlock = raw.claudeSystemBlock
 	if (typeof raw.claudeCliVersion === 'string' && raw.claudeCliVersion.trim()) next.claudeCliVersion = raw.claudeCliVersion.trim()
 	if (typeof raw.codexCliVersion === 'string' && raw.codexCliVersion.trim()) next.codexCliVersion = raw.codexCliVersion.trim()
 	if (typeof raw.codexDesktopVersion === 'string' && raw.codexDesktopVersion.trim()) next.codexDesktopVersion = raw.codexDesktopVersion.trim()
 	if (typeof raw.anthropicBeta === 'string' && raw.anthropicBeta.trim()) next.anthropicBeta = raw.anthropicBeta.trim()
 	if (typeof raw.opencodeVersion === 'string' && raw.opencodeVersion.trim()) next.opencodeVersion = raw.opencodeVersion.trim()
+	if (typeof raw.antigravityVersion === 'string' && raw.antigravityVersion.trim()) next.antigravityVersion = raw.antigravityVersion.trim()
 	if (typeof raw.opencodeClient === 'string' && raw.opencodeClient.trim()) next.opencodeClient = raw.opencodeClient.trim()
 	if (typeof raw.opencodeProject === 'string' && raw.opencodeProject.trim()) next.opencodeProject = raw.opencodeProject.trim()
 	if (typeof raw.opencodeZenFree === 'boolean') next.opencodeZenFree = raw.opencodeZenFree
@@ -179,12 +184,12 @@ export function normalizeCustomHeaderConfig(
  * Volatility is also the right *runtime* semantics here:
  *
  * - A volatile field reaches `apply()` as a reference, not a value
- *   (`config.gatewayHosts.get()`), and a volatile-only change is committed
+ *   (`config.providers.get()`), and a volatile-only change is committed
  *   straight into the running fiber's references by the Loader — no remount,
  *   no restart. `index.ts` re-reads the refs on `loader/volatile-update`, so
  *   the next gateway request already carries the edit.
  * - The fetch middlewares resolve everything from that per-request snapshot,
- *   so the host allowlist, header presets, versions and rewrites are all
+ *   so the provider allowlist, header presets, versions and rewrites are all
  *   live values.
  *
  * Declared volatile fields must sit at a fixed object path with no enclosing
@@ -193,18 +198,19 @@ export function normalizeCustomHeaderConfig(
  */
 export const ConfigSchema = z.object({
 	profile: z.string().default('auto').volatile(),
-	gatewayHosts: z.array(z.string()).default([]).volatile(),
+	providers: z.array(z.string()).default([]).volatile(),
 	claudeSystemBlock: z.string().default('identity').volatile(),
 	claudeCliVersion: z.string().default(DEFAULT_CLAUDE_CLI_VERSION).volatile(),
 	codexCliVersion: z.string().default(DEFAULT_CODEX_CLI_VERSION).volatile(),
 	codexDesktopVersion: z.string().default(DEFAULT_CODEX_DESKTOP_VERSION).volatile(),
 	anthropicBeta: z.string().default(DEFAULT_ANTHROPIC_BETA).volatile(),
 	opencodeVersion: z.string().default(DEFAULT_OPENCODE_VERSION).volatile(),
+	antigravityVersion: z.string().default(DEFAULT_ANTIGRAVITY_VERSION).volatile(),
 	opencodeClient: z.string().default('cli').volatile(),
 	opencodeProject: z.string().default('global').volatile(),
 	opencodeZenFree: z.boolean().default(false).volatile(),
 	extraHeaders: z.dict(z.string()).default({}).volatile(),
-	codexFallback: z.string().default('codex_official').volatile(),
+	codexFallback: z.string().default('codex_tui').volatile(),
 	urlRewrites: z
 		.dict(
 			z.union([

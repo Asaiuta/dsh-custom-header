@@ -3,7 +3,7 @@
  *
  * The page used to open on every control at once, each labelled with its own
  * schema path. That is an accurate description of the config and a poor
- * description of the *job*: almost nobody arrives wanting to set `gatewayHosts` —
+ * description of the *job*: almost nobody arrives wanting to set `providers` —
  * they arrive wanting Codex (or Claude Code, or opencode) to reach their own
  * gateway. A scenario is that intent, named: picking one stages the `profile`
  * value that makes the intent real.
@@ -18,8 +18,8 @@
  * scenario changes — a row that relocates while the user is editing it is the
  * exact weirdness this layout was built to remove.
  *
- * The nine profile ids in `types.ts` fold onto six scenarios with no
- * remainder, so there is no "unknown" state to represent and no seventh tab.
+ * The nine profile ids in `types.ts` fold onto seven scenarios with no
+ * remainder, so there is no "unknown" state to represent and no eighth tab.
  */
 
 import type { CodexFallbackId, GatewayClientProfileId } from '../types.ts'
@@ -27,7 +27,7 @@ import { isCodexFallbackId } from '../types.ts'
 import type { CustomHeaderKey } from './locales.ts'
 
 /** A named intent, one tab in the picker. */
-export type ScenarioId = 'auto' | 'codex' | 'claudeCode' | 'pi' | 'opencode' | 'off'
+export type ScenarioId = 'auto' | 'codex' | 'claudeCode' | 'pi' | 'opencode' | 'antigravity' | 'off'
 
 /** One scenario: its labels and the profile it stages. */
 export interface Scenario {
@@ -62,8 +62,8 @@ export const SCENARIOS: readonly Scenario[] = [
 		id: 'codex',
 		label: 'scenarioCodex',
 		hint: 'scenarioCodexHint',
-		profile: 'codex_official',
-		variants: ['codex_official', 'codex_tui', 'codex_desktop', 'codex_claude_plugin'],
+		profile: 'codex_tui',
+		variants: ['codex_tui', 'codex_desktop', 'codex_claude_plugin'],
 	},
 	{
 		id: 'claudeCode',
@@ -84,6 +84,12 @@ export const SCENARIOS: readonly Scenario[] = [
 		profile: 'opencode_zen',
 	},
 	{
+		id: 'antigravity',
+		label: 'scenarioAntigravity',
+		hint: 'scenarioAntigravityHint',
+		profile: 'antigravity',
+	},
+	{
 		id: 'off',
 		label: 'scenarioOff',
 		hint: 'scenarioOffHint',
@@ -94,16 +100,15 @@ export const SCENARIOS: readonly Scenario[] = [
 const BY_ID = new Map<ScenarioId, Scenario>(SCENARIOS.map((scenario) => [scenario.id, scenario]))
 
 /**
- * The four Codex profiles' display names.
+ * The three Codex profiles' display names.
  *
  * One table with two render sites: the Codex scenario's variant picker writes
- * `profile` from it, and the `codexFallback` row names the same four profiles
+ * `profile` from it, and the `codexFallback` row names the same three profiles
  * to say which one `auto` should use for non-Anthropic paths. It is one
  * vocabulary, so it lives in one place — the two sites differ in which field
  * they edit, not in what the values are called.
  */
 export const CODEX_VARIANT_LABELS: Record<CodexFallbackId, CustomHeaderKey> = {
-	codex_official: 'profileCodexOfficial',
 	codex_tui: 'profileCodexTui',
 	codex_desktop: 'profileCodexDesktop',
 	codex_claude_plugin: 'profileCodexClaudePlugin',
@@ -120,7 +125,7 @@ export function scenarioOf(id: ScenarioId): Scenario {
  * The scenario a profile value belongs to.
  *
  * Total by construction: `normalizeCustomHeaderConfig()` only ever lets the nine
- * `GatewayClientProfileId` values through, and those nine cover the six
+ * `GatewayClientProfileId` values through, and those nine cover the seven
  * scenarios. The final fallback exists so a hand-edited `cordis.yml` that
  * somehow carried another string still renders a page — it lands on `auto`,
  * which is the profile the sanitiser would have substituted anyway.
@@ -135,6 +140,7 @@ export function matchScenario(profile: string): ScenarioId {
 	if (profile === 'claude_code_messages') return 'claudeCode'
 	if (profile === 'pi_agent') return 'pi'
 	if (profile === 'opencode_zen') return 'opencode'
+	if (profile === 'antigravity') return 'antigravity'
 	return 'auto'
 }
 

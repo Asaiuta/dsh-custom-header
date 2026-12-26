@@ -23,8 +23,8 @@ export const DEFAULT_ANTHROPIC_BETA =
 export const DEFAULT_OPENCODE_VERSION = '1.19.0'
 
 /**
- * codex_cli_rs latest release at port (openai/codex rust-v0.147.0, 2026-08-07).
- * Gateways match only the `codex_cli_rs/` prefix; the version stays truthful.
+ * codex engine version claimed by the codex-tui preset (openai/codex
+ * rust-v0.147.0, 2026-08-07). The version stays truthful.
  */
 export const DEFAULT_CODEX_CLI_VERSION = '0.147.0'
 
@@ -33,3 +33,12 @@ export const DEFAULT_CODEX_CLI_VERSION = '0.147.0'
  * as the default).
  */
 export const DEFAULT_CODEX_DESKTOP_VERSION = '1.2026.0628'
+
+/**
+ * Antigravity hub client version the UA presents as. 2.24.0 is the fallback
+ * anchor the maintained reverse-engineering implementation ships (version
+ * pairs with changelist `cl=1000335682`; the live client reads its version
+ * from the Hub updater manifest). Gateways match the `antigravity/` prefix;
+ * the version stays truthful.
+ */
+export const DEFAULT_ANTIGRAVITY_VERSION = '2.24.0'

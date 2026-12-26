@@ -1,7 +1,7 @@
 /**
  * Client-identity header profiles: complete header sets (User-Agent,
  * Originator, session ids, fingerprint stripping) mirroring real Codex /
- * Claude Code / opencode clients.
+ * Claude Code / opencode / Google Antigravity clients.
  *
  * All header values are real-world captures verified against openai/codex
  * source and gateway allowlists — nothing here is invented or inferred, including the opencode
@@ -12,6 +12,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { ResolvedCustomHeaderConfig } from "./config.ts";
 import {
+	DEFAULT_ANTIGRAVITY_VERSION,
 	DEFAULT_CODEX_CLI_VERSION,
 	DEFAULT_CODEX_DESKTOP_VERSION,
 	DEFAULT_OPENCODE_VERSION,
@@ -52,20 +53,18 @@ const STAINLESS_FINGERPRINT_HEADERS = [
 ];
 
 /**
- * Real codex_cli_rs User-Agent, reconstructed from openai/codex source
- * (codex-rs/login/src/auth/default_client.rs `get_codex_user_agent`):
- *
- *   {originator}/{CARGO_PKG_VERSION} ({os_type} {os_version}; {arch}) {terminal}
- *
- * os_info on Windows: os_type="Windows", version like "10.0.19045"; the
- * terminal token comes from codex-terminal-detection `user_agent()`, whose
- * Windows-Terminal value is "WindowsTerminal" (TERM would yield e.g.
- * "xterm-256color"). The pi plugin pinned a literal `terminal` token, which
- * no real Codex build emits — replaced here.
+ * Headers the Antigravity OAuth content requests must NOT carry (beyond the
+ * SDK fingerprints above). The Code Assist API rejects stale credentials:
+ * `x-goog-api-key` (OAuth requests authenticate via the Bearer token), and
+ * `client-metadata` / `x-goog-user-project` (the project travels in the JSON
+ * envelope; a stale header yields 400/403).
  */
-export function buildCodexCliUserAgent(version: string): string {
-	return `codex_cli_rs/${version} (Windows 10.0.19045; x86_64) WindowsTerminal`
-}
+const ANTIGRAVITY_DROP_HEADERS = [
+	...STAINLESS_FINGERPRINT_HEADERS,
+	"x-goog-api-key",
+	"client-metadata",
+	"x-goog-user-project",
+];
 
 /**
  * codex-tui: the interactive TUI front-end's real request identity.
@@ -88,6 +87,29 @@ export function buildCodexTuiUserAgent(version: string): string {
  */
 export function buildCodexDesktopUserAgent(version: string): string {
 	return `codex_app/${version} (Windows NT 10.0; Win64; x64)`
+}
+
+/**
+ * Antigravity hub client UA (Google Antigravity IDE):
+ *
+ *   antigravity/hub/{version} (aidev_client; os_type={os}; arch={arch}; cl={changelist})
+ *
+ * The template and the (version, changelist) pair come from the maintained
+ * Antigravity protocol reverse-engineering project; the measured capture is
+ * `2.24.0` ↔ `cl=1000335682` on `os_type=darwin; arch=arm64`. The platform
+ * segment here is the Windows derivation (`os_type=windows; arch=amd64`),
+ * matching how the Codex presets pin Windows. A version override that has no
+ * known changelist omits the `cl` tail rather than fabricating one — the
+ * changelist is not derivable from the version.
+ */
+const ANTIGRAVITY_CHANGELISTS: Record<string, string> = {
+	"2.24.0": "1000335682",
+};
+
+export function buildAntigravityUserAgent(version: string): string {
+	const cl = ANTIGRAVITY_CHANGELISTS[version];
+	const clPart = cl ? `; cl=${cl}` : "";
+	return `antigravity/hub/${version} (aidev_client; os_type=windows; arch=amd64${clPart})`;
 }
 
 /**
@@ -284,18 +306,9 @@ function buildConcreteProfiles(
 	sessionKey?: string,
 	codexCliVersion: string = DEFAULT_CODEX_CLI_VERSION,
 	codexDesktopVersion: string = DEFAULT_CODEX_DESKTOP_VERSION,
+	antigravityVersion: string = DEFAULT_ANTIGRAVITY_VERSION,
 ): Record<ConcreteProfileId, GatewayHeaderProfile> {
 	return {
-		codex_official: {
-			id: "codex_official",
-			label: "Codex CLI (codex_cli_rs)",
-			description:
-				"Root Codex client: User-Agent prefix codex_cli_rs/ + Originator (headless / default transport; DEFAULT_ORIGINATOR in openai/codex).",
-			headers: {
-				"User-Agent": buildCodexCliUserAgent(codexCliVersion),
-				Originator: "codex_cli_rs",
-			},
-		},
 		codex_tui: {
 			id: "codex_tui",
 			label: "Codex TUI (codex-tui)",
@@ -349,6 +362,17 @@ function buildConcreteProfiles(
 			headers: buildOpencodeZenHeaders(opencodeVersion, opencodeClient, opencodeProject, sessionKey),
 			dropHeaders: STAINLESS_FINGERPRINT_HEADERS,
 		},
+		antigravity: {
+			id: "antigravity",
+			label: "Antigravity (antigravity/hub)",
+			description: `Google Antigravity hub client: UA prefix antigravity/hub/ + X-Goog-Api-Client, streaming Accept; strips the headers OAuth content requests must not carry (headers only — the /v1internal protocol itself stays out of scope).`,
+			headers: {
+				"User-Agent": buildAntigravityUserAgent(antigravityVersion),
+				"X-Goog-Api-Client": "gl-node/22.21.1",
+				Accept: "text/event-stream",
+			},
+			dropHeaders: ANTIGRAVITY_DROP_HEADERS,
+		},
 	};
 }
 
@@ -356,13 +380,13 @@ function buildConcreteProfiles(
 export const SELECTABLE_PROFILE_IDS: GatewayClientProfileId[] = [
 	"auto",
 	"off",
-	"codex_official",
 	"codex_tui",
 	"codex_desktop",
 	"codex_claude_plugin",
 	"pi_agent",
 	"claude_code_messages",
 	"opencode_zen",
+	"antigravity",
 ];
 
 export interface ProfileMenuEntry {
@@ -376,7 +400,7 @@ const AUTO_OFF_MENU: Record<"auto" | "off", ProfileMenuEntry> = {
 		id: "auto",
 		label: "auto",
 		description:
-			"Inject only when the request host matches gatewayHosts: Anthropic Messages paths → Claude; anything else → codexFallback. Empty gatewayHosts = no injection (safe default).",
+			"Inject only for listed providers: Anthropic Messages paths → Claude; anything else → codexFallback. Empty providers = no injection (safe default).",
 	},
 	off: {
 		id: "off",
@@ -392,6 +416,10 @@ export function getProfileMenuEntries(config: ResolvedCustomHeaderConfig): Profi
 		config.opencodeVersion,
 		config.opencodeClient,
 		config.opencodeProject,
+		undefined,
+		config.codexCliVersion,
+		config.codexDesktopVersion,
+		config.antigravityVersion,
 	);
 	return SELECTABLE_PROFILE_IDS.map((id) => {
 		if (id === "auto" || id === "off") {
@@ -402,14 +430,10 @@ export function getProfileMenuEntries(config: ResolvedCustomHeaderConfig): Profi
 	});
 }
 
-/** Exact host match or subdomain match (`example.com` covers `api.example.com`). */
-export function hostMatchesGatewayHosts(host: string, hosts: string[]): boolean {
-	const h = host.toLowerCase();
-	return hosts.some((entry) => {
-		const target = entry.toLowerCase().trim();
-		if (!target) return false;
-		return h === target || h.endsWith(`.${target}`);
-	});
+/** Exact provider route key match (`GenerateOptions.provider` in `providers`). */
+export function providerMatchesAllowlist(provider: string | undefined, providers: string[]): boolean {
+	if (provider === undefined || provider.length === 0) return false;
+	return providers.includes(provider);
 }
 
 export interface RequestUrlInfo {
@@ -444,6 +468,7 @@ function buildProfiles(
 		sessionKey,
 		config.codexCliVersion,
 		config.codexDesktopVersion,
+		config.antigravityVersion,
 	);
 }
 
@@ -451,14 +476,15 @@ function buildProfiles(
  * Resolve which concrete profile applies for one request URL.
  *
  * `auto` rules:
- * - host matches, `/v1/messages*` (Anthropic Messages protocol) →
+ * - provider listed, `/v1/messages*` (Anthropic Messages protocol) →
  *   claude_code_messages; anything else → codexFallback
  *
- * The host allowlist gates **every** profile, fixed ones included. The fetch
- * layer sees only the request URL — never which DSH provider or plugin owns
- * the request — so a host match is the only evidence that the request
- * belongs to a gateway this plugin was deployed for. Anything outside the
- * allowlist, and an empty allowlist, resolve to "no profile" (pass-through).
+ * The provider allowlist gates **every** profile, fixed ones included. The
+ * fetch layer cannot see the owning adapter; the plugin's `llm/stream`
+ * wrapper carries `options.provider` into the request scope instead, and only
+ * requests whose provider route key is listed may be touched. Anything
+ * outside the allowlist (including requests outside `llm/stream`), and an
+ * empty allowlist, resolve to "no profile" (pass-through).
  *
  * `sessionKey` scopes the session-level ids (x-opencode-session,
  * X-Claude-Code-Session-Id) per DSH conversation.
@@ -468,19 +494,20 @@ export function resolveProfileForUrl(
 	url: RequestUrlInfo | undefined,
 	config: ResolvedCustomHeaderConfig,
 	sessionKey?: string,
+	provider?: string,
 ): GatewayHeaderProfile | undefined {
 	if (profileId === "off") {
 		return undefined;
 	}
 
-	// Uniform host gate — see the doc comment above.
-	if (config.gatewayHosts.length === 0) {
+	// Uniform provider gate — see the doc comment above.
+	if (config.providers.length === 0) {
+		return undefined;
+	}
+	if (!providerMatchesAllowlist(provider, config.providers)) {
 		return undefined;
 	}
 	if (!url) {
-		return undefined;
-	}
-	if (!hostMatchesGatewayHosts(url.hostname, config.gatewayHosts)) {
 		return undefined;
 	}
 
@@ -516,19 +543,23 @@ export function describeEffectiveProfile(
 	profileId: GatewayClientProfileId,
 	url: RequestUrlInfo | undefined,
 	config: ResolvedCustomHeaderConfig,
+	provider?: string,
 ): string {
-	const profile = resolveProfileForUrl(profileId, url, config);
+	const profile = resolveProfileForUrl(profileId, url, config, undefined, provider);
 	if (profile) return profile.id;
 
 	if (profileId === "off") return "off";
-	if (config.gatewayHosts.length === 0) {
-		return "off (empty gatewayHosts: safe default, no injection)";
+	if (config.providers.length === 0) {
+		return "off (empty providers: safe default, no injection)";
+	}
+	if (provider === undefined || provider.length === 0) {
+		return "off (request outside llm/stream: no provider)";
+	}
+	if (!providerMatchesAllowlist(provider, config.providers)) {
+		return `off (provider ${provider} not in providers)`;
 	}
 	if (!url) {
 		return "off (no request URL information)";
-	}
-	if (!hostMatchesGatewayHosts(url.hostname, config.gatewayHosts)) {
-		return "off (request host not in gatewayHosts)";
 	}
 
 	return "off (no effective preset)";

@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.6.0 (2026-12-24)
+
+- **配置项 `gatewayHosts` 改为 `providers`**（破坏性变更）：门控依据从请求
+  主机名改为 provider 路由键（`GenerateOptions.provider`）。`llm/stream` 包装层
+  把 `options.provider` 与 `sessionId` 一起写入 `AsyncLocalStorage` 请求作用域，
+  四个 fetch 中间件按 `providers` 列表精确匹配；`providers` 为空、请求不在
+  `llm/stream` 作用域内（模型探测等）或 provider 未勾选时一律不碰请求。
+  旧配置里的 `gatewayHosts` 会被忽略（需迁移为 `providers`）。
+- **设置页改为 Provider 选择器**：`providers` 字段通过
+  `ctx.remote.llm.listProviders()` 拉取当前已注册的 provider 路由（显示名 + id），
+  用复选框行勾选/取消，不再手填主机名或 id；客户端新增 `remote.llm` 注入，
+  加载中 / 空列表 / 加载失败均有对应状态文案。
+- 中间件与诊断文案同步改为 provider 语义；`resolveProfileForUrl` /
+  `describeEffectiveProfile` 新签名带 `provider` 参数，导出
+  `providerMatchesAllowlist` 取代 `hostMatchesGatewayHosts`；`session-context`
+  导出 `requestScope` / `sessionKeyOf` / `providerOf`。
+- `tests/smoke.mjs` 改为 provider 门控契约（74 断言全绿）：新增未勾选 provider
+  不生效、`llm/stream` 作用域外不生效、同 provider 跨主机仍生效、空 `providers`
+  无操作、旧 `gatewayHosts` 被忽略、以及端到端验证 `apply()` 的 `llm/stream`
+  包装把 `options.provider` 传入 fetch 作用域。
+
+## 0.5.0 (2026-11-15)
+
+- **新增 `antigravity` 固定预设**：Google Antigravity 客户端身份
+  （`antigravity/hub/2.24.0 (aidev_client; os_type=windows; arch=amd64; cl=1000335682)`
+  UA + `X-Goog-Api-Client: gl-node/22.21.1` + 流式 `Accept: text/event-stream`），
+  并在发送前剥离 OAuth 内容请求不得携带的头
+  （`x-goog-api-key` / `client-metadata` / `x-goog-user-project`——API 会把它们
+  当作过期凭据拒绝）与 `X-Stainless-*` 指纹集合。适用于「校验客户端身份」的
+  Antigravity 系网关（CLIProxyAPI antigravity provider、antigravity2api 类
+  worker、商业中转等）。
+- **能力边界（README / 页内帮助同步写明）**：该预设**只改请求头**。`/v1internal`
+  Code Assist 协议要求 Gemini 请求信封与 OAuth bearer token，协议翻译超出
+  header 插件职责——直连 `cloudcode-pa.googleapis.com` 不在本插件能力内，
+  请求仍按 provider 配置的协议（OpenAI/Anthropic 格式）发出。
+- UA 值的来源与真实性核对：模板
+  `antigravity/hub/{version} (aidev_client; os_type={os}; arch={arch}; cl={changelist})`
+  与 `2.24.0` ↔ `cl=1000335682` 配对、`X-Goog-Api-Client` 取值、上述剥离规则
+  来自维护中的逆向项目 `NoeFabris/opencode-antigravity-auth`
+  （`src/constants.ts` + `docs/ANTIGRAVITY_API_SPEC.md`）；真实 IDE 网络指纹为
+  `antigravity/` UA 前缀。实测平台段是 `os_type=darwin; arch=arm64`，Windows 段
+  按模板推导（与 Codex 预设钉死 Windows 的做法一致）。版本可经新增的
+  `antigravityVersion`（volatile，默认 `2.24.0`）覆盖；没有已知 changelist 的
+  覆盖版本省略 `cl` 尾段而不编造。
+- 配置页新增 **Antigravity 场景 tab**（暂存 `profile: antigravity`）与
+  「Antigravity 版本」字段行（帮助文案挂在 `?` 后：headers-only 边界 + 剥离规则
+  + changelist 省略规则）；预设词汇增至 10 个、场景增至 7 个（`scenarios.ts` /
+  `fields.tsx` / `locales.ts` 中英同步）。
+- `tests/smoke.mjs` 新增场景 11（10 条断言）：UA / `X-Goog-Api-Client` /
+  `Accept` 注入，`x-goog-api-key` / `client-metadata` / `x-goog-user-project` /
+  `X-Stainless-*` 剥离，body 原样透传，版本覆盖省略 `cl`，固定预设照常受
+  `gatewayHosts` 门控。现为 12 场景 62 断言（新增场景 0：被移除的 `codex_official` 归一化回退断言）。
+- **移除 `codex_official`（「官方」）预设**：设置页的「用哪个 Codex」与「Codex 兜底」
+  不再提供 `codex_official`，Codex 变体 4 → 3、预设词汇 10 → 9；`auto` 的非 Claude
+  路径默认兜底改为 `codex_tui`。旧配置里残留的 `profile: codex_official` /
+  `codexFallback: codex_official` 归一化时分别回退为 `auto` / `codex_tui`。
+- README（中 / 英）：预设表、配置示例、场景表、「真实性核对」、「已知残留」
+  与开发断言数同步。
+
 ## 0.4.1 (2026-10-17)
 
 - **修复：`opencodeZenFree` 把整个 `tools` 数组替换成两个桩，免费档会话因此拿不到自己的工具。**

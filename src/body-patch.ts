@@ -18,7 +18,7 @@
  *     `system`/`metadata`;
  *   - a streamed (non-re-readable) body passes through untouched;
  *   - nothing runs before `resolveProfileForUrl` accepted the request — the
- *     host allowlist and the `off` profile gate every branch.
+ *     provider allowlist and the `off` profile gate every branch.
  */
 
 import type { FetchMiddleware } from "./fetch-pipeline.ts";
@@ -30,7 +30,7 @@ import {
 	claudeCodeBillingSystemBlock,
 	getClaudeCodeSessionId,
 } from './profiles.ts'
-import { sessionKeyOf } from './session-context.ts'
+import { sessionKeyOf, providerOf } from './session-context.ts'
 import { isOpencodeFreeModel, patchOpencodeZenFreeBody, rewriteOpencodeZenUrl } from './opencode-zen.ts'
 import { withUrl } from './url-rewrite.ts'
 
@@ -173,6 +173,7 @@ export function createBodyPatchMiddleware(
 					{ hostname: url.hostname, pathname: url.pathname },
 					config,
 					sessionKeyOf(),
+					providerOf(),
 			  )
 			: undefined;
 		if (!resolved || !url) {

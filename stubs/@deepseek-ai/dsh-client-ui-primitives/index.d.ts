@@ -155,6 +155,18 @@ export function Switch(props: {
 	className?: string
 }): JSX.Element
 
+/** A controlled native checkbox with a visible and accessible label. */
+export function Checkbox(props: {
+	checked: boolean
+	onChange: (checked: boolean) => void
+	label: string
+	disabled?: boolean
+	title?: string
+	className?: string
+	modalAutofocus?: boolean
+	indeterminate?: boolean
+}): JSX.Element
+
 /**
  * A controlled disclosure: a header row that toggles, and its content.
  *

@@ -9,29 +9,29 @@
 export type GatewayClientProfileId =
 	| "auto"
 	| "off"
-	| "codex_official"
 	| "codex_tui"
 	| "codex_desktop"
 	| "codex_claude_plugin"
 	| "pi_agent"
 	| "claude_code_messages"
-	| "opencode_zen";
+	| "opencode_zen"
+	| "antigravity";
 
 /** The Codex identities the `auto` profile may fall back to (config `codexFallback`). */
-export type CodexFallbackId = "codex_official" | "codex_tui" | "codex_desktop" | "codex_claude_plugin";
+export type CodexFallbackId = "codex_tui" | "codex_desktop" | "codex_claude_plugin";
 
 export type ConcreteProfileId = Exclude<GatewayClientProfileId, "auto" | "off">;
 
 const PROFILE_IDS: readonly GatewayClientProfileId[] = [
 	"auto",
 	"off",
-	"codex_official",
 	"codex_tui",
 	"codex_desktop",
 	"codex_claude_plugin",
 	"pi_agent",
 	"claude_code_messages",
 	"opencode_zen",
+	"antigravity",
 ] as const;
 
 
@@ -42,7 +42,6 @@ export function isGatewayClientProfileId(value: string): value is GatewayClientP
 /** The subset of profiles the `auto` path may select for OpenAI-family requests. */
 export function isCodexFallbackId(value: string): value is CodexFallbackId {
 	return (
-		value === "codex_official" ||
 		value === "codex_tui" ||
 		value === "codex_desktop" ||
 		value === "codex_claude_plugin"

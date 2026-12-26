@@ -4,10 +4,10 @@
  *
  * Modifies outbound LLM requests one layer below the LLM seam: DSH has no
  * per-request header hook, so client-identity header presets mirroring real
- * Codex / Claude Code / opencode clients, X-Stainless fingerprint
- * stripping, URL rewrites and request-body patches all live in one fetch
- * middleware chain (a `globalThis.fetch` patch keyed by a dedicated symbol,
- * `fetch-pipeline.ts`):
+ * Codex / Claude Code / opencode / Google Antigravity clients, X-Stainless
+ * fingerprint stripping, URL rewrites and request-body patches all live in
+ * one fetch middleware chain (a `globalThis.fetch` patch keyed by a
+ * dedicated symbol, `fetch-pipeline.ts`):
  *
  *   - header injection      → `dsh-custom-header-header-inject` (priority 7)
  *   - X-Stainless stripping → `dsh-custom-header-header-strip` (priority 6)
@@ -30,10 +30,12 @@
  * this plugin is exactly "make requests to *my* gateway look like client X",
  * whatever plugin those requests come from.
  *
- * The cost of the fetch seat is that only the request URL identifies a
- * request (never the owning provider), so the `gatewayHosts` allowlist is the
- * single safety boundary: every profile — fixed ones included — touches
- * only requests whose host matches, and an empty allowlist is a safe no-op.
+ * The cost of the fetch seat is that the request URL alone never names the
+ * owning provider, so the `llm/stream` wrapper also binds
+ * `GenerateOptions.provider` into the request scope. The `providers`
+ * allowlist is the single safety boundary: every profile — fixed ones
+ * included — touches only requests whose provider route key is listed, and an
+ * empty allowlist is a safe no-op.
  *
  * Config rides the volatile channel: `cordis.yml` `dsh-custom-header:`
  * seeds it, the browser half's configuration page (registered into the
@@ -58,7 +60,7 @@ import { createHeaderStripMiddleware, createHeaderInjectMiddleware } from './hea
 import { createUrlRewriteMiddleware } from './url-rewrite.ts'
 import { createBodyPatchMiddleware } from './body-patch.ts'
 import { format403Hint } from './response-hints.ts'
-import { requestSessionContext } from './session-context.ts'
+import { requestScope, providerOf } from './session-context.ts'
 import type { GatewayClientProfileId } from './types.ts'
 
 /** Cordis plugin name (the Loader entry). */
@@ -83,6 +85,8 @@ interface RuntimeState {
 
 /** The plugin's public service surface (diagnostics + programmatic switch). */
 export interface CustomHeaderService {
+	/** Register a transport stage in the shared chain, with an owned disposer. */
+	registerFetchMiddleware: typeof registerFetchMiddleware
 	/** Effective profile & resolved config (diagnostics core). */
 	status(): {
 		profile: GatewayClientProfileId
@@ -121,7 +125,7 @@ export function apply(ctx: Context, config?: ConfigType): void {
 		priority: 5,
 		middleware: createUrlRewriteMiddleware(() => ({
 			enabled: state.profile !== 'off',
-			hosts: state.config.gatewayHosts,
+			providers: state.config.providers,
 			rewrites: state.config.urlRewrites,
 		})),
 	})
@@ -150,18 +154,22 @@ export function apply(ctx: Context, config?: ConfigType): void {
 		})),
 	})
 
-	// ---- session-scoped ids + 403 diagnostics: wrap the LLM stream ----
+	// ---- session-scoped ids + provider scope + 403 diagnostics ----
 	// Every iteration of an adapter's stream (including the fetch it issues)
-	// runs inside AsyncLocalStorage carrying GenerateOptions.sessionId, so the
-	// fetch middlewares can scope x-opencode-session /
-	// X-Claude-Code-Session-Id / metadata.user_id per DSH conversation
-	// instead of sharing one process-wide id (concurrent DSH agents would
-	// otherwise steal another conversation's ids).
+	// runs inside AsyncLocalStorage carrying GenerateOptions.sessionId and
+	// GenerateOptions.provider, so the fetch middlewares can scope
+	// x-opencode-session / X-Claude-Code-Session-Id / metadata.user_id per DSH
+	// conversation instead of sharing one process-wide id, and gate every
+	// profile on the provider route key rather than the request host.
 	const logger = ctx.logger
 	ctx.on('llm/stream', function (_options: GenerateOptions, next: () => AsyncIterable<StreamChunk>) {
 		const inner = next()
 		const iterator = inner[Symbol.asyncIterator]()
 		const sessionKey = String(_options.sessionId ?? '')
+		const provider = typeof _options.provider === 'string' && _options.provider.length > 0
+			? _options.provider
+			: undefined
+		const scope = { sessionKey, provider }
 
 		const observe = (result: IteratorResult<StreamChunk>): IteratorResult<StreamChunk> => {
 			const chunk = result.done ? undefined : result.value
@@ -177,11 +185,11 @@ export function apply(ctx: Context, config?: ConfigType): void {
 		}
 
 		const doneResult = (): IteratorResult<StreamChunk> => ({ done: true, value: undefined })
-		const runNext = () => requestSessionContext.run(sessionKey, () => iterator.next())
+		const runNext = () => requestScope.run(scope, () => iterator.next())
 		const runReturn = () =>
-			requestSessionContext.run(sessionKey, () => iterator.return?.() ?? Promise.resolve(doneResult()))
+			requestScope.run(scope, () => iterator.return?.() ?? Promise.resolve(doneResult()))
 		const runThrow = (err: unknown) =>
-			requestSessionContext.run(sessionKey, () => iterator.throw?.(err) ?? Promise.resolve(doneResult()))
+			requestScope.run(scope, () => iterator.throw?.(err) ?? Promise.resolve(doneResult()))
 
 		return {
 			[Symbol.asyncIterator]() {
@@ -196,6 +204,7 @@ export function apply(ctx: Context, config?: ConfigType): void {
 
 	// ---- programmatic service surface ----
 	ctx.provide('dshCustomHeader', {
+		registerFetchMiddleware,
 		status() {
 			return {
 				profile: state.profile,
@@ -241,7 +250,7 @@ export function apply(ctx: Context, config?: ConfigType): void {
 			return
 		}
 		logger.info(`[dsh-custom-header] config updated live: ${effectiveStatus(state)}`)
-		logger.info(`  gatewayHosts: ${state.config.gatewayHosts.length ? state.config.gatewayHosts.join(', ') : '(empty = nothing is touched)'}`)
+		logger.info(`  providers: ${state.config.providers.length ? state.config.providers.join(', ') : '(empty = nothing is touched)'}`)
 	})
 
 	// ---- startup diagnostics ----
@@ -251,13 +260,13 @@ export function apply(ctx: Context, config?: ConfigType): void {
 function effectiveStatus(state: RuntimeState): string {
 	const config = state.config
 	if (state.profile === 'off') return 'off'
-	if (config.gatewayHosts.length === 0) {
-		return `off (${state.profile}: empty gatewayHosts — nothing is ever touched)`
+	if (config.providers.length === 0) {
+		return `off (${state.profile}: empty providers — nothing is ever touched)`
 	}
 	if (state.profile === 'auto') {
-		return `auto (hosts: ${config.gatewayHosts.join(', ')}, /v1/messages → claude_code_messages, others → ${config.codexFallback})`
+		return `auto (providers: ${config.providers.join(', ')}, /v1/messages → claude_code_messages, others → ${config.codexFallback})`
 	}
-	return `${state.profile} (hosts: ${config.gatewayHosts.join(', ')})`
+	return `${state.profile} (providers: ${config.providers.join(', ')})`
 }
 
 function diagnostics(ctx: Context, state: RuntimeState): void {
@@ -265,11 +274,11 @@ function diagnostics(ctx: Context, state: RuntimeState): void {
 	const lines = [
 		`dsh-custom-header loaded: profile=${state.profile}`,
 		`  effective: ${effectiveStatus(state)}`,
-		`  gatewayHosts: ${config.gatewayHosts.length ? config.gatewayHosts.join(', ') : '(empty = nothing is touched)'}`,
+		`  providers: ${config.providers.length ? config.providers.join(', ') : '(empty = nothing is touched)'}`,
 		`  codexFallback: ${config.codexFallback}`,
-		`  claudeCliVersion: ${config.claudeCliVersion} · opencodeVersion: ${config.opencodeVersion}`,
-		`  urlRewrites: ${Object.keys(config.urlRewrites).length ? `${Object.keys(config.urlRewrites).length} rule(s), gatewayHosts-gated` : 'none'}`,
-		`  transport: fetch pipeline (strip+inject+rewrite+body-patch), host-scoped, provider-agnostic`,
+		`  claudeCliVersion: ${config.claudeCliVersion} · opencodeVersion: ${config.opencodeVersion} · antigravityVersion: ${config.antigravityVersion}`,
+		`  urlRewrites: ${Object.keys(config.urlRewrites).length ? `${Object.keys(config.urlRewrites).length} rule(s), providers-gated` : 'none'}`,
+		`  transport: fetch pipeline (strip+inject+rewrite+body-patch), provider-scoped (llm/stream options.provider)`,
 		`  session ids: per-conversation (GenerateOptions.sessionId), x-opencode-request regenerates per request`,
 	]
 	for (const line of lines) {
@@ -278,7 +287,7 @@ function diagnostics(ctx: Context, state: RuntimeState): void {
 }
 
 export type { GatewayHeaderProfile }
-export { resolveProfileForUrl, getProfileMenuEntries, hostMatchesGatewayHosts, describeEffectiveProfile, isAnthropicMessagesUrl } from './profiles.ts'
+export { resolveProfileForUrl, getProfileMenuEntries, providerMatchesAllowlist, describeEffectiveProfile, isAnthropicMessagesUrl } from './profiles.ts'
 export { normalizeCustomHeaderConfig, CUSTOM_HEADER_DEFAULTS, readLiveConfig, type ResolvedCustomHeaderConfig } from './config.ts'
 export { patchAnthropicMessagesPayload } from './body-patch.ts'
 export { isOpencodeFreeModel, patchOpencodeZenFreeBody, rewriteOpencodeZenUrl, ZEN_TOOL_STUB, ZEN_BASH_TOOL_NAME, ZEN_READ_TOOL_NAME } from './opencode-zen.ts'
@@ -288,7 +297,7 @@ export { rewritePath, rewriteUrlIfNeeded, withUrl, type UrlRewriteTarget, type U
 export { createHeaderStripMiddleware, createHeaderInjectMiddleware } from './header-inject.ts'
 export { createBodyPatchMiddleware } from './body-patch.ts'
 export { createUrlRewriteMiddleware } from './url-rewrite.ts'
-export { requestSessionContext, sessionKeyOf } from './session-context.ts'
+export { requestScope, sessionKeyOf, providerOf, type RequestScope } from './session-context.ts'
 
 /**
  * Named exports only — deliberately **no** `export default`.

@@ -8,7 +8,7 @@ whatever plugin owns it — streams through:
 
 - **injects** client-identity headers (`User-Agent`, `Originator`,
   `X-Claude-Code-Session-Id`, `x-opencode-*`, …) from presets that mirror real
-  Codex / Claude Code / opencode clients
+  Codex / Claude Code / opencode / Google Antigravity clients
 - **strips** `X-Stainless-*` runtime fingerprint headers
 - **rewrites** the request URL (path matching + `appendQuery`)
 - **patches** request bodies: the Anthropic Messages identity / billing system
@@ -30,10 +30,13 @@ gateway look like client X" — whatever plugin those requests come from — so 
 needs a seat that owns no routes at all. The fetch layer is that seat: it
 intercepts the transport every adapter already uses.
 
-The cost of the fetch seat is that only the request URL identifies a request
-(never the owning provider). So the `gatewayHosts` allowlist is the single safety
+The cost of the fetch seat is that the request URL alone never names the
+owning provider. The plugin's `llm/stream` wrapper binds `options.provider`
+into the request scope, and the `providers` allowlist is the single safety
 boundary: **every profile — fixed ones included — touches only requests whose
-host matches**, and an empty allowlist is a safe no-op.
+provider route key is listed**, and an empty allowlist is a safe no-op.
+Requests outside `llm/stream` (model discovery, probes) carry no provider and
+are never touched.
 
 ## How it works
 
@@ -96,7 +99,7 @@ seat, on the bundle's own row in the **Plugins page**
 | page controls + field specs | `client/fields.tsx` |
 | page stylesheet | `client/styles.ts` |
 
-Safe default: `profile: "off"`, or an empty `gatewayHosts` — either way nothing is
+Safe default: `profile: "off"`, or an empty `providers` — either way nothing is
 injected, stripped, rewritten or patched.
 
 ## Profiles
@@ -106,20 +109,27 @@ Each fixed profile is a complete client-identity header set:
 | Profile | Headers sent |
 |---|---|
 | `codex_desktop` | `codex_app/1.2026.0628 (Windows NT 10.0; Win64; x64)` + `Originator: codex_app` |
-| `codex_official` | `codex_cli_rs/0.147.0 (Windows 10.0.19045; x86_64) WindowsTerminal` + `Originator: codex_cli_rs` |
 | `codex_tui` | `codex-tui/0.147.0 (…; x86_64) WindowsTerminal` + `Originator: codex-tui` |
 | `codex_claude_plugin` | `Claude Code/0.5.0 (Macos 15.5; arm64) iTerm2.app` + `Originator: Claude Code` |
 | `pi_agent` | `pi-coding-agent/1.0` + `Originator: pi` (needs the server to accept this identity too) |
 | `claude_code_messages` | `claude-cli/2.1.220 (external, sdk-cli)` + `X-Claude-Code-Session-Id` + full `anthropic-beta` + body (`metadata.user_id` JSON / system block) |
 | `opencode_zen` | `opencode/1.19.0 ai-sdk/...` UA + `x-opencode-client/project/session/session-id/request` (descending `ses_` id) |
-| `auto` | on a matching host: Anthropic `/v1/messages` paths → Claude set; anything else → `codexFallback` |
+| `antigravity` | `antigravity/hub/2.24.0 (aidev_client; os_type=windows; arch=amd64; cl=1000335682)` UA + `X-Goog-Api-Client: gl-node/22.21.1` + `Accept: text/event-stream`; strips `x-goog-api-key` / `client-metadata` / `x-goog-user-project` and the `X-Stainless-*` set |
+| `auto` | on a listed provider: Anthropic `/v1/messages` paths → Claude set; anything else → `codexFallback` |
 | `off` | nothing |
 
-All profiles — fixed ones included — are gated by `gatewayHosts`. The Codex header
+All profiles — fixed ones included — are gated by `providers`. The Codex header
 values are verified against openai/codex source (see "Truthfulness
 verification"); the opencode `Identifier` id scheme (`msg_` ascending / `ses_`
 descending, `hex12` + base62) and the Claude Code 2.1.220 header set are
 re-implemented from their real-world formats.
+
+The `antigravity` profile is **headers only**: requests keep speaking the
+protocol the provider is configured for (OpenAI/Anthropic format), so it fits a
+gateway that checks the client identity, or a provider plugin that translates
+the protocol itself. Reaching `cloudcode-pa.googleapis.com` directly additionally
+needs the Gemini request envelope and an OAuth bearer token, which are outside a
+header plugin's reach — see *Known residuals & limits*.
 
 ## Truthfulness verification (Codex presets)
 
@@ -127,20 +137,17 @@ Codex identity fields were checked against primary sources:
 
 - **`Originator: codex_cli_rs`** — openai/codex
   `codex-rs/login/src/auth/default_client.rs`: `DEFAULT_ORIGINATOR = "codex_cli_rs"`.
-- **codex_official UA shape** — same file, `get_codex_user_agent()`:
+- **codex-tui identity** — the CLI has several first-party front-ends.
+  `is_first_party_originator` whitelists `codex-tui` and `codex_vscode`, and
+  the TUI self-identifies as `client_name: "codex-tui"` (`tui/src/lib.rs`).
+  Interactive `codex` sessions therefore send `codex-tui/…` UA +
+  `Originator: codex-tui`; profile `codex_tui` covers that identity.
+- **codex-tui UA shape** — same file, `get_codex_user_agent()`:
   `{originator}/{CARGO_PKG_VERSION} ({os_type} {os_version}; {arch}) {terminal}`,
   with the terminal token from `codex-rs/terminal-detection/src/lib.rs`
   (`WindowsTerminal` for Windows Terminal, `xterm-256color` from `TERM`, …).
   A literal `terminal` tail matches no real build and was replaced.
   `0.147.0` is the current release (rust-v0.147.0, 2026-08-07).
-- **codex_cli_rs vs codex-tui** — the CLI has several first-party front-ends.
-  `default_client.rs` sets `DEFAULT_ORIGINATOR = "codex_cli_rs"` and builds the
-  UA from the process originator, but `is_first_party_originator` also
-  whitelists `codex-tui` and `codex_vscode`, and the TUI self-identifies as
-  `client_name: "codex-tui"` (`tui/src/lib.rs`). Interactive `codex` sessions
-  therefore actually send `codex-tui/…` UA + `Originator: codex-tui`.
-  Profiles `codex_official` (headless/default) and `codex_tui` (interactive
-  TUI) cover both.
 - **`codex_app/` + `Originator: codex_app`** — the desktop shell is
   closed-source; `codex_app` is the client family's own identity string.
   The full UA is a measured capture; override via `codexDesktopVersion`.
@@ -148,6 +155,19 @@ Codex identity fields were checked against primary sources:
   (`Claude Code/x.y.z (OS; arch) Terminal`); 0.5.0 is an old but real
   version. Server checks only match the prefix, so the value is kept
   conservative.
+- **Antigravity UA** — template
+  `antigravity/hub/{version} (aidev_client; os_type={os}; arch={arch}; cl={changelist})`
+  and the `2.24.0` ↔ `cl=1000335682` version/changelist pair, `X-Goog-Api-Client:
+  gl-node/22.21.1`, and the "OAuth content requests must not carry
+  `x-goog-api-key` / `Client-Metadata` / `x-goog-user-project`" rule come from
+  the maintained Antigravity protocol reverse-engineering project
+  (`NoeFabris/opencode-antigravity-auth`: `src/constants.ts` +
+  `docs/ANTIGRAVITY_API_SPEC.md`); the real-IDE network fingerprint is the
+  `antigravity/` UA prefix. The measured platform capture is
+  `os_type=darwin; arch=arm64` — the Windows segment here is the template
+  derivation (`os_type=windows; arch=amd64`), the same way the Codex presets
+  pin Windows. A version override with no known changelist omits the `cl` tail
+  rather than fabricating one.
 
 ## Install
 
@@ -162,13 +182,14 @@ log, or inspect `ctx.dshCustomHeader.status()`.
 
 ```yaml
 dsh-custom-header:
-  profile: auto             # auto | off | codex_desktop | codex_official | codex_tui | codex_claude_plugin | pi_agent | claude_code_messages | opencode_zen
-  gatewayHosts:
-    - gateway.example.com   # the allowlist: EVERY profile only touches these hosts; subdomains match; empty = no-op
+  profile: auto             # auto | off | codex_desktop | codex_tui | codex_claude_plugin | pi_agent | claude_code_messages | opencode_zen | antigravity
+  providers:
+    - anyrouter2           # the allowlist: EVERY profile only touches these providers (route keys); empty = no-op
   codexFallback: codex_desktop
   codexCliVersion: 0.147.0
   codexDesktopVersion: 1.2026.0628
   claudeCliVersion: 2.1.220
+  antigravityVersion: 2.24.0
   # anthropicBeta: "claude-code-20250219,interleaved-thinking-2025-05-14,…"  # anthropic-beta header (claude_code_messages)
   opencodeVersion: 1.19.0
   opencodeClient: cli
@@ -184,6 +205,9 @@ dsh-custom-header:
 
 Point your provider's own base URL at the gateway as usual — this plugin never
 touches provider configuration; it intercepts the requests that provider makes.
+`providers` renders as a **Provider selector** in the settings page: the page
+lists the live provider routes (`ctx.remote.llm.listProviders()`, name + id)
+with checkboxes that write `providers`, so ids never need manual entry.
 
 ## Configuration page
 
@@ -198,24 +222,25 @@ edited was the exact weirdness this layout removed:
 
 | page | fields |
 | --- | --- |
-| Identity & gateway | `gatewayHosts`, `codexFallback`, `claudeSystemBlock` |
-| Version headers | `claudeCliVersion`, `codexCliVersion`, `codexDesktopVersion`, `anthropicBeta`, `opencodeVersion`, `opencodeClient`, `opencodeProject`, `opencodeZenFree` |
+| Identity & gateway | `providers`, `codexFallback`, `claudeSystemBlock` |
+| Version headers | `claudeCliVersion`, `codexCliVersion`, `codexDesktopVersion`, `anthropicBeta`, `opencodeVersion`, `opencodeClient`, `opencodeProject`, `opencodeZenFree`, `antigravityVersion` |
 | Advanced | `extraHeaders`, `urlRewrites` |
 
 The identity page opens on a **scenario picker**, not on a list of fields.
 Accurate field names describe the *config*; they do not describe the *job*.
-Nobody arrives wanting to set `gatewayHosts` — they arrive wanting Codex, or
-Claude Code, or opencode, or the pi agent, to reach their own gateway. Each tab
-is one of those intents, and picking it stages the `profile` that makes the
-intent real:
+Nobody arrives wanting to set `providers` — they arrive wanting Codex, or
+Claude Code, or opencode, or the pi agent, or Google Antigravity, to reach
+their own gateway. Each tab is one of those intents, and picking it stages the
+`profile` that makes the intent real:
 
 | scenario | stages `profile` |
 | --- | --- |
 | Auto | `auto` |
-| Codex | `codex_official` / `codex_tui` / `codex_desktop` / `codex_claude_plugin` (a second-level choice) |
+| Codex | `codex_tui` / `codex_desktop` / `codex_claude_plugin` (a second-level choice) |
 | Claude | `claude_code_messages` |
 | pi | `pi_agent` |
 | opencode | `opencode_zen` |
+| Antigravity | `antigravity` |
 | Off | `off` |
 
 Only the active page's fields are rendered, so one field is mounted exactly once
@@ -307,6 +332,13 @@ ctx.dshCustomHeader.status()                      // diagnostics snapshot
   `/zen` → `/inference` and offers the `bash`/`read` tool stubs Zen now
   requires. The model id is read from the request body, which is why the URL
   rewrite lives in that middleware rather than in `url-rewrite.ts`.
+- **Antigravity mode is headers only** — the `/v1internal` Code Assist protocol
+  wants the Gemini request envelope (`{project, model, request, userAgent:
+  "antigravity", requestId: "agent-*"}`) and an OAuth bearer token; translating
+  into that envelope is protocol adaptation, not header injection, and auth is
+  a provider's job. Point the antigravity profile at a gateway that accepts
+  OpenAI/Anthropic format and checks the client identity, or at a provider
+  plugin that already speaks the protocol.
 - **Request body patches require a re-readable body** — the body-patch
   middleware buffers JSON request bodies (`content-length` is re-computed);
   non-JSON or streamed request bodies are passed through untouched.
@@ -318,7 +350,7 @@ npm install
 npm run typecheck            # tsc against stubs/, not node_modules — see below
 npm run build                # esbuild → lib/index.js + lib/client.js; tsc → lib/types (declarations)
 npm run check                # typecheck + build
-node tests/smoke.mjs         # local capture server; 9 scenarios, 31 checks
+node tests/smoke.mjs         # local capture server; 12 scenarios, 62 checks
 ```
 
 `tests/smoke.mjs` can also test a bundle without touching `lib/` (useful while a

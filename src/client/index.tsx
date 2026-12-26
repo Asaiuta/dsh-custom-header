@@ -21,7 +21,7 @@
  *
  * The first version of this page opened on every control at once. Accurate
  * labels are a good description of the *config* and a poor description
- * of the *job* — nobody arrives wanting to set `gatewayHosts`; they arrive wanting
+ * of the *job* — nobody arrives wanting to set `providers`; they arrive wanting
  * Codex, or Claude Code, or opencode, to reach their own gateway. The page is
  * now a small shell with a nav rail and three stable pages (the layout follows
  * `dsh-any-background`'s settings section):
@@ -69,16 +69,21 @@
  * fails the save instead of silently overwriting it.
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import { SegmentedControl, SegmentedTabs, SettingsForm, SettingsFormModel } from '@deepseek-ai/dsh-client-ui-primitives'
-import { FIELDS, Field, SPECS, fieldDef, type FieldView } from './fields.tsx'
+import { FIELDS, Field, SPECS, fieldDef, type FieldView, type ProvidersState } from './fields.tsx'
 import { NS, en, zh, type CustomHeaderKey } from './locales.ts'
 import { CODEX_VARIANT_LABELS, SCENARIOS, matchScenario, scenarioOf, type ScenarioId } from './scenarios.ts'
 import { NAV_GAP, NAV_ITEM_H, mountStyles } from './styles.ts'
 
-/** Required services: slot registry, locale dictionaries, the shared config forms. */
-export const inject = ['slots', 'locale', 'configForms']
+/** Required services: slot registry, locale dictionaries, the shared config forms, remote LLM directory. */
+export const inject = ['slots', 'locale', 'configForms', 'remote', 'remote.llm']
+
+/** The remote LLM namespace this page reads provider routes from. */
+interface LlmRemoteLike {
+	listProviders: () => Promise<unknown>
+}
 
 /** The Loader row this plugin's configuration lives in (also its settings namespace). */
 const ROW_ID = 'dsh-custom-header'
@@ -126,7 +131,7 @@ const PAGES: readonly PageDef[] = [
 		label: 'navIdentity',
 		overline: 'overlineIdentity',
 		desc: 'descIdentity',
-		fields: ['gatewayHosts', 'codexFallback', 'claudeSystemBlock'],
+		fields: ['providers', 'codexFallback', 'claudeSystemBlock'],
 	},
 	{
 		id: 'versions',
@@ -249,6 +254,9 @@ function TuneIcon(): JSX.Element {
  * The heading is the page's own because the Settings content column draws no
  * heading for a section — the registration's `label` only feeds the nav row.
  */
+/** Load the live provider route directory (`llm/listProviders`). */
+type LoadProviders = () => Promise<ProvidersState>
+
 function CustomHeaderConfigPage(props: {
 	view?: string
 	t: Translate
@@ -257,11 +265,25 @@ function CustomHeaderConfigPage(props: {
 	discard: () => void
 	edit: (field: string, text: string) => void
 	resetField: (field: string) => void
+	loadProviders: LoadProviders
 }): JSX.Element {
 	const { t } = props
-	// Hooks cannot sit behind the early return below, so the page selection is
-	// declared before it. The summary view simply ignores it.
+	// Hooks cannot sit behind the early return below, so the page selection and
+	// the provider load are declared before it. The summary view ignores both.
 	const [page, setPage] = useState<PageId>('identity')
+	const [providersState, setProvidersState] = useState<ProvidersState>({ status: 'loading', items: [] })
+	useEffect(() => {
+		let alive = true
+		props.loadProviders().then(
+			(next) => { if (alive) setProvidersState(next) },
+			(error: unknown) => {
+				if (alive) {
+					setProvidersState({ status: 'error', items: [], error: error instanceof Error ? error.message : String(error) })
+				}
+			},
+		)
+		return () => { alive = false }
+	}, [])
 	if (props.view === 'summary') return <>{t('summary')}</>
 
 	const state = props.useCustomHeaderConfig((snapshot) => snapshot) as PageState
@@ -290,6 +312,7 @@ function CustomHeaderConfigPage(props: {
 				disabled={disabled}
 				onEdit={props.edit}
 				onReset={props.resetField}
+				providers={providersState}
 			/>
 		)
 	}
@@ -411,19 +434,51 @@ export function apply(ctx: Context): void {
 		page.dispose()
 	}, 'dsh-custom-header: form subscription')
 
+	// Both `remote` and `remote.llm` are injected above; read the namespace once
+	// through the service object because the dotted property is only readable
+	// from this context, not from a render callback.
+	const remote = ctx.get('remote') as { llm?: LlmRemoteLike } | undefined
+	const llm = remote?.llm ?? (ctx.get('remote.llm') as LlmRemoteLike | undefined)
+
+	const loadProviders: LoadProviders = async () => {
+		try {
+			if (llm === undefined || typeof llm.listProviders !== 'function') {
+				return { status: 'error', items: [], error: 'llm/listProviders unavailable: remote.llm is not mounted' }
+			}
+			type ProvidersEnvelope = { ok?: boolean; value?: unknown; error?: { message?: string } }
+			const result = (await llm.listProviders()) as ProvidersEnvelope | null | undefined
+			if (result === undefined || result === null) {
+				return { status: 'error', items: [], error: 'llm/listProviders returned nothing' }
+			}
+			if (result.ok === false) {
+				return { status: 'error', items: [], error: result.error?.message ?? 'llm/listProviders failed' }
+			}
+			const value: unknown = result.ok === true ? result.value : result
+			const items = Array.isArray(value)
+				? value
+					.filter((entry): entry is { id: string; name?: string } => typeof entry === 'object' && entry !== null && typeof (entry as { id?: unknown }).id === 'string')
+					.map((entry) => ({ id: entry.id, name: typeof entry.name === 'string' && entry.name.length > 0 ? entry.name : entry.id }))
+				: []
+			return { status: 'ready', items }
+		} catch (error) {
+			return { status: 'error', items: [], error: error instanceof Error ? error.message : String(error) }
+		}
+	}
+	const injectFace = () => ({ ...page.inject(), loadProviders })
+
 	ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
 		name: 'settings.section',
 		id: SECTION_ID,
 		order: SECTION_ORDER,
 		label: () => t('title'),
 		locale: NS,
-		inject: () => page.inject(),
+		inject: injectFace,
 	}, CustomHeaderConfigPage)), 'dsh-custom-header: settings section')
 
 	ctx.effect(() => ctx.configForms.whileServed([ROW_ID], () => ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
 		name: 'plugins.row.config',
 		key: ROW_KEY,
 		locale: NS,
-		inject: () => page.inject(),
+		inject: injectFace,
 	}, CustomHeaderConfigPage))), 'dsh-custom-header: row configuration page')
 }

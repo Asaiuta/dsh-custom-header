@@ -14,16 +14,17 @@
  *      before_provider_headers path did.
  *
  * Safety gate: both middlewares resolve the profile through
- * `resolveProfileForUrl`, which refuses every profile unless the request
- * host is listed in gatewayHosts — stripping, injection and pass-through all
- * follow that one rule, so nothing outside the allowlist is ever touched.
+ * `resolveProfileForUrl`, which refuses every profile unless the request's
+ * provider route key (from the request scope) is listed in `providers` —
+ * stripping, injection and pass-through all follow that one rule, so nothing
+ * outside the allowlist is ever touched.
  */
 
 import type { FetchMiddleware } from "./fetch-pipeline.ts";
 import type { ResolvedCustomHeaderConfig } from "./config.ts";
 import type { GatewayHeaderProfile } from "./profiles.ts";
 import { resolveProfileForUrl } from "./profiles.ts";
-import { sessionKeyOf } from "./session-context.ts";
+import { sessionKeyOf, providerOf } from "./session-context.ts";
 import type { GatewayClientProfileId } from "./types.ts";
 
 export interface HeaderInjectContext {
@@ -110,6 +111,7 @@ export function createHeaderStripMiddleware(
 					{ hostname: url.hostname, pathname: url.pathname },
 					config,
 					sessionKeyOf(),
+					providerOf(),
 			  )
 			: undefined;
 		const drop = resolved?.dropHeaders;
@@ -153,6 +155,7 @@ export function createHeaderInjectMiddleware(
 				: undefined,
 			config,
 			sessionKeyOf(),
+			providerOf(),
 		);
 		if (!resolved) {
 			return next(input, init);
