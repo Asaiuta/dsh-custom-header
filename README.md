@@ -172,8 +172,13 @@ Codex identity fields were checked against primary sources:
 ## Install
 
 ```bash
-dsh plugin --profile web add file:$(pwd)     # or: dsh plugin add dsh-custom-header
+# Desktop
+dsh plugin --profile desktop add https://github.com/Asaiuta/dsh-custom-header/releases/download/v0.6.0/dsh-custom-header-0.6.0.tgz
+# Web
+dsh plugin --profile web add https://github.com/Asaiuta/dsh-custom-header/releases/download/v0.6.0/dsh-custom-header-0.6.0.tgz
 ```
+
+From a local checkout: `npm run build`, then `dsh plugin --profile web add file:$(pwd)`.
 
 Verify: look for the `dsh-custom-header loaded: ...` diagnostics in the server
 log, or inspect `ctx.dshCustomHeader.status()`.

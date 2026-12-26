@@ -152,12 +152,13 @@ Codex 身份字段逐项对照一手来源：
 ## 安装
 
 ```bash
-# 在插件仓库目录（装完重启 dsh web）
-dsh plugin --profile web add file:$(pwd)
-
-# 或发布到 npm 后：
-dsh plugin add dsh-custom-header
+# 桌面端
+dsh plugin --profile desktop add https://github.com/Asaiuta/dsh-custom-header/releases/download/v0.6.0/dsh-custom-header-0.6.0.tgz
+# Web 端
+dsh plugin --profile web add https://github.com/Asaiuta/dsh-custom-header/releases/download/v0.6.0/dsh-custom-header-0.6.0.tgz
 ```
+
+本地仓库开发：先 `npm run build`（`lib/` 不入库），再 `dsh plugin --profile web add file:$(pwd)`。
 
 验证：观察 DSH 服务器日志里的 `dsh-custom-header loaded: ...` 诊断行，或
 调用 `ctx.dshCustomHeader.status()`。
