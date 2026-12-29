@@ -318,6 +318,7 @@ function buildConcreteProfiles(
 				"User-Agent": buildCodexTuiUserAgent(codexCliVersion),
 				Originator: "codex-tui",
 			},
+			dropHeaders: ["x-stainless-*", ...STAINLESS_FINGERPRINT_HEADERS],
 		},
 		codex_desktop: {
 			id: "codex_desktop",
@@ -328,6 +329,7 @@ function buildConcreteProfiles(
 				"User-Agent": buildCodexDesktopUserAgent(codexDesktopVersion),
 				Originator: "codex_app",
 			},
+			dropHeaders: ["x-stainless-*", ...STAINLESS_FINGERPRINT_HEADERS],
 		},
 		codex_claude_plugin: {
 			id: "codex_claude_plugin",
@@ -338,6 +340,7 @@ function buildConcreteProfiles(
 				"User-Agent": "Claude Code/0.5.0 (Macos 15.5; arm64) iTerm2.app",
 				Originator: "Claude Code",
 			},
+			dropHeaders: ["x-stainless-*", ...STAINLESS_FINGERPRINT_HEADERS],
 		},
 		pi_agent: {
 			id: "pi_agent",

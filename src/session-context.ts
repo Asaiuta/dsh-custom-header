@@ -20,6 +20,7 @@
  * nothing is touched.
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
+import type { CodexTurnScope } from './codex-turns.ts'
 
 /** What one agent stream iteration carries into its fetches. */
 export interface RequestScope {
@@ -27,6 +28,8 @@ export interface RequestScope {
 	sessionKey: string
 	/** DSH provider route key (GenerateOptions.provider); absent outside llm/stream. */
 	provider?: string
+	/** Real live DSH turn, absent when its start was not observed. */
+	turn?: CodexTurnScope
 }
 
 /** The active request scope; empty outside the plugin's llm/stream wrapper. */

@@ -141,16 +141,15 @@ function urlOf(input: unknown): URL | null {
  * or URLSearchParams cannot, and returns null — the request then passes
  * through untouched.
  */
-function bodyText(
+export function bodyText(
 	init: RequestInit | undefined,
 	input: Parameters<typeof fetch>[0],
 ): string | null {
 	const body = init?.body ?? (input instanceof Request ? input.body : undefined);
 	if (typeof body === 'string') return body;
 	if (body instanceof ArrayBuffer) return new TextDecoder().decode(body);
-	if (body instanceof Uint8Array) return new TextDecoder().decode(body);
-	if (body && typeof body === 'object' && 'buffer' in body && (body as { buffer?: unknown }).buffer instanceof ArrayBuffer) {
-		return new TextDecoder().decode((body as { buffer: ArrayBuffer }).buffer);
+	if (ArrayBuffer.isView(body)) {
+		return new TextDecoder().decode(new Uint8Array(body.buffer, body.byteOffset, body.byteLength));
 	}
 	return null;
 }

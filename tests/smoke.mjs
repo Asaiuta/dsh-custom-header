@@ -57,6 +57,7 @@ const {
   createHeaderStripMiddleware,
   createHeaderInjectMiddleware,
   createBodyPatchMiddleware,
+  createCodexResponsesMiddleware,
   normalizeCustomHeaderConfig,
   rewriteOpencodeZenUrl,
   ZEN_TOOL_STUB,
@@ -101,6 +102,10 @@ function configure(configOverrides) {
   registerFetchMiddleware({
     name: 't-body', priority: 8,
     middleware: createBodyPatchMiddleware(() => ({ profile: state.profile, config: state.config })),
+  })
+  registerFetchMiddleware({
+    name: 't-codex', priority: 9,
+    middleware: createCodexResponsesMiddleware(() => ({ profile: state.profile, config: state.config })),
   })
   return state
 }
@@ -446,10 +451,11 @@ check('s12 empty providers: nothing injected', r12.headers['originator'] === und
 configure({ profile: 'off' }) // neutralize the t-* harness middlewares
 const listeners = {}
 const services = {}
+const disposers = []
 const fakeCtx = {
   logger: { info() {}, warn() {}, error() {} },
   on(event, fn) { listeners[event] = fn },
-  effect() {},
+  effect(fn) { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose) },
   provide(name, service) { services[name] = service },
   inject() {},
   get() { return undefined },
@@ -485,8 +491,135 @@ await streamOnce('anyrouter1')
 const r13out = gated.captured.at(-1)
 check('s13 unlisted provider through llm/stream untouched', !String(r13out.headers['user-agent'] ?? '').startsWith('claude-cli'), r13out.headers['user-agent'])
 
-gated.server.closeAllConnections?.()
-gated.server.close()
+// Eager adapters can dispatch from next() or their iterator factory.
+for (const phase of ['next', 'iterator']) {
+  let pending
+  const send = () => fetch(`${base}/v1/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'claude-sonnet-4-5', messages: [{ role: 'user', content: phase }] }),
+  })
+  const eagerSource = {
+    [Symbol.asyncIterator]() {
+      if (phase === 'iterator') pending = send()
+      return (async function* () { await pending; yield { type: 'text', text: 'ok' } })()[Symbol.asyncIterator]()
+    },
+  }
+  const wrapped = streamListener({ provider: 'anyrouter2', sessionId: `eager-${phase}` }, () => {
+    if (phase === 'next') pending = send()
+    return eagerSource
+  })
+  for await (const _chunk of wrapped) { /* drain the adapter */ }
+  const captured = gated.captured.at(-1)
+  check(`s13 eager ${phase} inherits provider and session scope`, String(captured.headers['user-agent']).startsWith('claude-cli') && JSON.parse(JSON.parse(captured.body).metadata.user_id).session_id === captured.headers['x-claude-code-session-id'], captured.body)
+}
+
+// Real plugin disposal must remove its stages, leaving other registrations alive.
+for (const dispose of disposers.reverse()) dispose()
+await streamOnce('anyrouter2')
+check('s13 disposed plugin leaves no identity injection', gated.captured.at(-1).headers['originator'] === undefined, JSON.stringify(gated.captured.at(-1).headers))
+
+// ---- scenario 14: Request headers and init override semantics ----------
+configure({ profile: 'codex_tui', providers: ['anyrouter2'] })
+const request14 = new Request(`${base}/v1/responses`, {
+  method: 'POST',
+  headers: { authorization: 'Bearer local-fixture', 'content-type': 'application/json', 'x-stainless-future-field': 'sdk' },
+  body: JSON.stringify({ model: 'gpt-5', input: 'hi', stream: true }),
+})
+await asProvider('anyrouter2', () => fetch(request14))
+const r14 = gated.captured.at(-1)
+check('s14 Request authorization preserved', r14.headers.authorization === 'Bearer local-fixture', JSON.stringify(r14.headers))
+check('s14 Request content type preserved', r14.headers['content-type'] === 'application/json', r14.headers['content-type'])
+check('s14 Codex strips all X-Stainless names', r14.headers['x-stainless-future-field'] === undefined, JSON.stringify(r14.headers))
+check('s14 Request body preserved', r14.body === JSON.stringify({ model: 'gpt-5', input: 'hi', stream: true }), r14.body)
+await asProvider('anyrouter2', () => fetch(new Request(`${base}/v1/responses`, {
+  method: 'POST', headers: { authorization: 'Bearer request-value', 'x-request-only': 'old' }, body: '{}',
+}), { headers: { authorization: 'Bearer init-value' } }))
+const r14override = gated.captured.at(-1)
+check('s14 init.headers replaces Request headers', r14override.headers.authorization === 'Bearer init-value' && r14override.headers['x-request-only'] === undefined, JSON.stringify(r14override.headers))
+
+// ---- scenario 15: opt-in Responses defaults and correlated headers -----
+configure({ profile: 'codex_tui', providers: ['anyrouter2'], codexResponses: true })
+const session15 = '01934821-373c-7000-8000-000000000001'
+const payload15 = { model: 'gpt-5', input: [{ role: 'user', content: 'hi' }], stream: true }
+const json15 = JSON.stringify(payload15)
+await asProvider('anyrouter2', () => fetch(`${base}/proxy/v1/responses?fixture=true`, {
+  method: 'POST', headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(json15)) }, body: json15,
+}), session15)
+const r15 = gated.captured.at(-1)
+const body15 = JSON.parse(r15.body)
+check('s15 Responses defaults match shared Codex fields', body15.store === false && body15.tool_choice === 'auto' && body15.parallel_tool_calls === true && Array.isArray(body15.tools), r15.body)
+check('s15 reasoning ciphertext requested', body15.include.includes('reasoning.encrypted_content'), r15.body)
+check('s15 headers and cache key share session identity', r15.headers['session-id'] === session15 && r15.headers['thread-id'] === session15 && r15.headers['x-client-request-id'] === session15 && body15.prompt_cache_key === session15, r15.body)
+check('s15 SSE accept and fresh content length', r15.headers.accept === 'text/event-stream' && Number(r15.headers['content-length']) === Buffer.byteLength(r15.body), JSON.stringify(r15.headers))
+check('s15 input and query retained', JSON.stringify(body15.input) === JSON.stringify(payload15.input) && r15.url === '/proxy/v1/responses?fixture=true', r15.body)
+
+// Explicit settings survive; include adds a requested field without losing existing ones.
+const explicit15 = { ...payload15, store: true, tool_choice: 'none', parallel_tool_calls: false, tools: [{ type: 'function', name: 'fixture', parameters: { type: 'object' } }], include: ['output_text'], prompt_cache_key: 'custom-cache', reasoning: { effort: 'low' }, instructions: 'Keep caller instructions.' }
+await asProvider('anyrouter2', () => fetch(`${base}/v1/responses`, {
+  method: 'POST', body: JSON.stringify(explicit15), headers: { 'thread-id': 'custom-thread', 'x-client-request-id': 'custom-request' },
+}), session15)
+const r15explicit = gated.captured.at(-1)
+const body15explicit = JSON.parse(r15explicit.body)
+check('s15 caller settings and tool schemas preserved', body15explicit.store === true && body15explicit.tool_choice === 'none' && body15explicit.parallel_tool_calls === false && JSON.stringify(body15explicit.tools) === JSON.stringify(explicit15.tools) && body15explicit.instructions === explicit15.instructions && body15explicit.reasoning.effort === 'low', r15explicit.body)
+// Native client.rs responses_session_id is independent of Custom prompt_cache_key.
+check('s15 custom cache key does not replace session identity; header overrides retained', body15explicit.prompt_cache_key === 'custom-cache' && r15explicit.headers['session-id'] === session15 && r15explicit.headers['thread-id'] === 'custom-thread' && r15explicit.headers['x-client-request-id'] === 'custom-request', JSON.stringify(r15explicit.headers))
+check('s15 include retains previous fields', body15explicit.include.includes('output_text') && body15explicit.include.includes('reasoning.encrypted_content'), r15explicit.body)
+
+// ---- scenario 16: no accidental protocol or response-parser changes ----
+for (const [label, path, payload, provider] of [
+  ['chat', '/v1/chat/completions', { model: 'gpt-5', messages: [{ role: 'user', content: 'hi' }], stream: true }, 'anyrouter2'],
+  ['rewritten chat body', '/v1/responses', { model: 'gpt-5', messages: [], stream: true }, 'anyrouter2'],
+  ['non-streaming', '/v1/responses', { model: 'gpt-5', input: 'hi', stream: false }, 'anyrouter2'],
+  ['compact', '/v1/responses/compact', payload15, 'anyrouter2'],
+  ['unlisted provider', '/v1/responses', payload15, 'other'],
+]) {
+  const body = JSON.stringify(payload)
+  await asProvider(provider, () => fetch(`${base}${path}`, { method: 'POST', body }), session15)
+  const captured = gated.captured.at(-1)
+  check(`s16 ${label}: body and session headers untouched`, captured.body === body && captured.headers['session-id'] === undefined, captured.body)
+}
+await fetch(`${base}/v1/responses`, { method: 'POST', body: json15 })
+check('s16 outside scope: no Responses patch', gated.captured.at(-1).body === json15 && gated.captured.at(-1).headers['session-id'] === undefined, gated.captured.at(-1).body)
+configure({ profile: 'codex_tui', providers: ['anyrouter2'] })
+await asProvider('anyrouter2', () => fetch(`${base}/v1/responses`, { method: 'POST', body: json15 }), session15)
+check('s16 default-off: no Responses patch', gated.captured.at(-1).body === json15 && gated.captured.at(-1).headers['session-id'] === undefined, gated.captured.at(-1).body)
+
+// ---- scenario 17: byte-view bounds, isolation, pass-through and abort ---
+configure({ profile: 'codex_tui', providers: ['anyrouter2'], codexResponses: true })
+const buffer17 = Buffer.from(`garbage-prefix${json15}garbage-suffix`)
+const view17 = new DataView(buffer17.buffer, buffer17.byteOffset + 'garbage-prefix'.length, Buffer.byteLength(json15))
+await asProvider('anyrouter2', () => fetch(`${base}/v1/responses`, { method: 'POST', body: view17 }), 'key-a')
+const r17a = gated.captured.at(-1)
+check('s17 byte view decodes only its own range', JSON.parse(r17a.body).store === false && !r17a.body.includes('garbage'), r17a.body)
+await asProvider('anyrouter2', () => fetch(`${base}/v1/responses`, { method: 'POST', body: json15 }), 'key-b')
+const id17b = gated.captured.at(-1).headers['session-id']
+await asProvider('anyrouter2', () => fetch(`${base}/v1/responses`, { method: 'POST', body: json15 }), 'key-a')
+check('s17 derived session ids stable and isolated', gated.captured.at(-1).headers['session-id'] === r17a.headers['session-id'] && id17b !== r17a.headers['session-id'], JSON.stringify(r17a.headers))
+const results17 = await Promise.all(['concurrent-a', 'concurrent-b'].map((sessionKey) => asProvider('anyrouter2', async () => {
+  const response = await fetch(`${base}/v1/responses`, { method: 'POST', body: json15 })
+  await response.text()
+}, sessionKey)))
+const concurrent17 = gated.captured.slice(-2).map((entry) => entry.headers['session-id'])
+check('s17 concurrent requests keep distinct sessions', results17.length === 2 && new Set(concurrent17).size === 2, JSON.stringify(concurrent17))
+const stream17 = new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(json15)); controller.close() } })
+await asProvider('anyrouter2', () => fetch(`${base}/v1/responses`, { method: 'POST', body: stream17, duplex: 'half' }), session15)
+check('s17 unreadable stream passes through', gated.captured.at(-1).body === json15 && gated.captured.at(-1).headers['session-id'] === undefined, gated.captured.at(-1).body)
+await asProvider('anyrouter2', () => fetch(`${base}/v1/responses`, { method: 'POST', body: json15, headers: { 'content-encoding': 'zstd' } }), session15)
+check('s17 compressed body passes through', gated.captured.at(-1).body === json15 && gated.captured.at(-1).headers['session-id'] === undefined, gated.captured.at(-1).body)
+await asProvider('anyrouter2', () => fetch(`${base}/v1/responses`, {
+  method: 'POST', body: JSON.stringify({ ...payload15, prompt_cache_key: '中文\ncache' }),
+}), session15)
+const invalidHeader17 = gated.captured.at(-1)
+check('s17 arbitrary JSON cache key cannot invalidate session header', invalidHeader17.headers['session-id'] === session15 && JSON.parse(invalidHeader17.body).prompt_cache_key === '中文\ncache', invalidHeader17.body)
+const beforeAbort17 = gated.captured.length
+let aborted17 = false
+try {
+  await asProvider('anyrouter2', () => fetch(`${base}/v1/responses`, { method: 'POST', body: json15, signal: AbortSignal.abort() }), session15)
+} catch (error) {
+  aborted17 = error.name === 'AbortError'
+}
+check('s17 abort signal preserved without dispatch', aborted17 && gated.captured.length === beforeAbort17, String(aborted17))
+
 gated.server.closeAllConnections?.()
 gated.server.close()
 

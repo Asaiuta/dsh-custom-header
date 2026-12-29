@@ -78,7 +78,7 @@ import { CODEX_VARIANT_LABELS, SCENARIOS, matchScenario, scenarioOf, type Scenar
 import { NAV_GAP, NAV_ITEM_H, mountStyles } from './styles.ts'
 
 /** Required services: slot registry, locale dictionaries, the shared config forms, remote LLM directory. */
-export const inject = ['slots', 'locale', 'configForms', 'remote', 'remote.llm']
+export const inject = ['slots', 'locale', 'configForms', 'remote', 'remote:llm']
 
 /** The remote LLM namespace this page reads provider routes from. */
 interface LlmRemoteLike {
@@ -131,7 +131,7 @@ const PAGES: readonly PageDef[] = [
 		label: 'navIdentity',
 		overline: 'overlineIdentity',
 		desc: 'descIdentity',
-		fields: ['providers', 'codexFallback', 'claudeSystemBlock'],
+		fields: ['providers', 'codexFallback', 'codexResponses', 'codexToolCompatibility', 'claudeSystemBlock'],
 	},
 	{
 		id: 'versions',
@@ -434,16 +434,16 @@ export function apply(ctx: Context): void {
 		page.dispose()
 	}, 'dsh-custom-header: form subscription')
 
-	// Both `remote` and `remote.llm` are injected above; read the namespace once
+	// Both `remote` and `remote:llm` are injected above; read the namespace once
 	// through the service object because the dotted property is only readable
 	// from this context, not from a render callback.
 	const remote = ctx.get('remote') as { llm?: LlmRemoteLike } | undefined
-	const llm = remote?.llm ?? (ctx.get('remote.llm') as LlmRemoteLike | undefined)
+	const llm = remote?.llm ?? (ctx.get('remote:llm') as LlmRemoteLike | undefined)
 
 	const loadProviders: LoadProviders = async () => {
 		try {
 			if (llm === undefined || typeof llm.listProviders !== 'function') {
-				return { status: 'error', items: [], error: 'llm/listProviders unavailable: remote.llm is not mounted' }
+				return { status: 'error', items: [], error: 'llm/listProviders unavailable: remote:llm is not mounted' }
 			}
 			type ProvidersEnvelope = { ok?: boolean; value?: unknown; error?: { message?: string } }
 			const result = (await llm.listProviders()) as ProvidersEnvelope | null | undefined

@@ -2,9 +2,9 @@
  * Header injection + fingerprint stripping at the fetch layer.
  *
  * SDKs append `X-Stainless-*` fingerprint headers AFTER any header hook, so
- * stripping must happen at the fetch layer, next to injection. DSH has no
- * per-request header hook at all, so both jobs live in the fetch pipeline
- * as two adjacent middlewares:
+ * stripping must happen at the fetch layer, next to injection. The pi-ai
+ * request-header hook cannot remove fingerprints appended later by an SDK;
+ * both jobs therefore live in the shared fetch pipeline as adjacent stages:
  *
  *   1. `custom-header-strip`  (priority 6) — delete `dropHeaders`
  *      (opencode's stainless fingerprint set) before sending.
@@ -22,7 +22,6 @@
 
 import type { FetchMiddleware } from "./fetch-pipeline.ts";
 import type { ResolvedCustomHeaderConfig } from "./config.ts";
-import type { GatewayHeaderProfile } from "./profiles.ts";
 import { resolveProfileForUrl } from "./profiles.ts";
 import { sessionKeyOf, providerOf } from "./session-context.ts";
 import type { GatewayClientProfileId } from "./types.ts";
@@ -46,46 +45,36 @@ function urlOf(input: unknown): URL | null {
 /**
  * Remove the given header names from init.headers / Request headers.
  * Headers may be a Headers instance, an array, or a plain object — all three
- * shapes are handled.
+ * shapes are handled. A trailing * matches a header-name prefix.
+ * Fetch init.headers replaces Request headers; it does not merge with them.
  */
 function stripFromInit(
+	input: Parameters<typeof fetch>[0],
 	init: RequestInit | undefined,
 	drop: Set<string>,
 ): RequestInit | undefined {
-	if (!init?.headers) return init;
-
-	const headers = init.headers;
-
-	if (headers instanceof Headers) {
-		const next = new Headers(headers);
-		for (const name of drop) {
-			next.delete(name);
+	const existing = init?.headers ?? (input instanceof Request ? input.headers : undefined);
+	if (!existing) return init;
+	const headers = new Headers(existing);
+	const prefixes = [...drop].filter((pattern) => pattern.endsWith('*')).map((pattern) => pattern.slice(0, -1));
+	const names: string[] = [];
+	headers.forEach((_value, name) => names.push(name));
+	for (const name of names) {
+		if (drop.has(name) || prefixes.some((prefix) => name.startsWith(prefix))) {
+			headers.delete(name);
 		}
-		return { ...init, headers: next };
 	}
-
-	if (Array.isArray(headers)) {
-		return {
-			...init,
-			headers: headers.filter(([k]) => !drop.has(String(k).toLowerCase())),
-		};
-	}
-
-	const next: Record<string, string> = {};
-	for (const [k, v] of Object.entries(headers as Record<string, string>)) {
-		if (drop.has(k.toLowerCase())) continue;
-		next[k] = v;
-	}
-	return { ...init, headers: next };
+	return { ...init, headers };
 }
 
 /** Set headers onto init.headers / Request headers (preserving other values). */
 function setOnInit(
+	input: Parameters<typeof fetch>[0],
 	init: RequestInit | undefined,
 	headers: Record<string, string>,
 ): RequestInit | undefined {
 	const base = init ?? {};
-	const existing = base.headers;
+	const existing = base.headers ?? (input instanceof Request ? input.headers : undefined);
 	const next = new Headers(existing);
 	for (const [key, value] of Object.entries(headers)) {
 		next.set(key, value);
@@ -121,16 +110,7 @@ export function createHeaderStripMiddleware(
 
 		const dropSet = new Set(drop.map((h) => h.toLowerCase()));
 
-		if (input instanceof Request) {
-			const nextHeaders = new Headers(input.headers);
-			for (const name of dropSet) {
-				nextHeaders.delete(name);
-			}
-			const rebuilt = new Request(input, { headers: nextHeaders });
-			return next(rebuilt, stripFromInit(init, dropSet));
-		}
-
-		return next(input, stripFromInit(init, dropSet));
+		return next(input, stripFromInit(input, init, dropSet));
 	};
 }
 
@@ -165,15 +145,6 @@ export function createHeaderInjectMiddleware(
 			return next(input, init);
 		}
 
-		if (input instanceof Request) {
-			const nextHeaders = new Headers(input.headers);
-			for (const [key, value] of Object.entries(resolved.headers)) {
-				nextHeaders.set(key, value);
-			}
-			const rebuilt = new Request(input, { headers: nextHeaders });
-			return next(rebuilt, setOnInit(init, resolved.headers));
-		}
-
-		return next(input, setOnInit(init, resolved.headers));
+		return next(input, setOnInit(input, init, resolved.headers));
 	};
 }

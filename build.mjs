@@ -3,9 +3,9 @@
  *
  * The host half is one ESM Cordis plugin. It exports a schemastery `Config`
  * schema — every field `.volatile()`, which is what makes the native settings
- * plane publish a namespace for it — and, in `apply`, registers four
+ * plane publish a namespace for it — and, in `apply`, registers five
  * provider-allowlisted fetch middlewares (URL rewrite, fingerprint strip, header
- * inject, body patch) into the shared `globalThis.fetch` pipeline. Its config
+ * inject, body patch, Codex Responses) into the shared `globalThis.fetch` pipeline. Its config
  * is changed live, so the middlewares read a snapshot refreshed on every
  * `loader/volatile-update` instead of snapshotting it at mount.
  *

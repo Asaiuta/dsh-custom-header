@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.7.0 (2026-12-29)
+
+- 适配 DSH 0.4.0-rc.1：`engines.dsh` 为 `>=0.4.0-rc.1 <0.5.0`；设置页注入的关联服务键 `remote.llm` 改为 0.4 的 `remote:llm`，`ctx.get('remote.llm')` 同步改为 `ctx.get('remote:llm')`（`ctx.remote.llm` 属性访问不变）。开发依赖 cordis 4.3.0 / dsh-llm 0.4.0-rc.1 / schemastery 3.21.0。
+
+- 补字符串型 `client_metadata` 和原生响应字段排除头；不默认宣告未知 beta 能力。
+- 通过公开 session/event 绑定真实 DSH turn，并为工具续请求/重试复用稳定逐轮关联 ID。
+  成功 SSE 的首个 x-codex-turn-state 只在同轮、同端点、同认证归属中复用；turn/end、
+  session/disposed 与插件卸载清理。辅助 purpose 调用不读取或污染 agent turn 状态。
+- 纠正自定义 prompt_cache_key 替换 HTTP session-id 的旧逻辑：原生缓存策略独立于身份。
+  调用方显式会话头继续保留；两条旧 smoke 期望按固定官方源码修正。
+- 新增 13 组客户端元数据/逐轮路由检查。真实 DSH 适配器对照进一步覆盖 added 事件省略
+  加密推理内容、done 事件保留密文与工具后的历史回放。
+
+- 重构共享 fetch 管道为固定 transport facade + 实时 middleware 快照，修复捕获旧 fetch 的
+  多层异步 wrapper 递归；并发请求和独立子请求不共享布尔状态。
+- 最后卸载恢复仍由本管道持有的原属性描述符并保留后装 wrapper；外部 defineProperty 接管
+  不覆写。重复传入同一个注册对象也有独立 disposer。活跃旧版管道升级需重启 DSH。
+- 增加 22 组生产 bundle 管道测试；`npm test` 默认运行组合测试与原 smoke。另提供显式
+  `test:native-codex` / `test:codex-parity` 离线对照，不让普通 CI 依赖本机客户端。
+- 原生 Codex 0.180.0 与已安装 DSH 生产适配器完成工具前后两次 Responses 请求对照。
+  本机基线属于关闭 skills 注入后的受限 wire 捕获，不声称完全文件系统隔离或完整原生等价。
+
+- 新增默认关闭的 `codexResponses`：仅作用于勾选 provider、Codex 预设、POST `/responses`
+  且已有 `stream: true` 与 `input` 的可重读 JSON 请求。补充会话头与缺省字段，保留
+  调用方参数、工具 schema、指令和自定义请求头。不会转换 Chat Completions 或强制流式响应。
+- Codex 三个预设剥离全部 `X-Stainless-*` 头；保留 fetch 传输层以下的限制说明。
+- 修复 Request 注入请求头时丢失 Authorization / Content-Type 的问题；init.headers
+  仍按 fetch 标准替换原有头，不合并回已被调用方删除的内容。
+- 修复字节视图读取时忽略 byteOffset / byteLength；压缩体与流式 body 不强行解码。
+- fetch 中间件交由 fiber effect 管理，卸载插件不再残留修改请求的闭包。
+- 适配器的 next() 与迭代器工厂也在 provider/session 作用域内构造，补齐 eager-fetch 覆盖缺口。
+- `npm run check` 包含本地 HTTP 捕获 smoke：覆盖会话关联、并发隔离、取消、原始 Request、
+  参数保留、协议门控、默认关闭和卸载行为；不访问真实模型接口。
+
 ## 0.6.0 (2026-12-24)
 
 - **配置项 `gatewayHosts` 改为 `providers`**（破坏性变更）：门控依据从请求

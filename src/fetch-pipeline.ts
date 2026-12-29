@@ -1,138 +1,240 @@
 /**
- * Shared fetch middleware pipeline.
+ * Shared fetch pipeline, keyed for all cooperating DSH plugins.
+ * Evolved from @aizigao/pi-fetch-pipeline v1.0.1 (MIT).
  *
- * Vendored from @aizigao/pi-fetch-pipeline v1.0.1 (MIT)
- * https://github.com/aizigao/pi-fetch-pipeline, re-keyed for DSH so
- * multiple plugins can coexist in one process without clobbering each
- * other's middleware chains. The mechanics are unchanged: an object-property
- * `fetch` on globalThis whose setter keeps the underlying fetch in sync,
- * and a priority-ordered middleware chain composed on every (re)install.
+ * Middleware registrations are live; each root request snapshots their order.
+ * Each assigned fetch gets its own transport facade. A wrapper's captured older
+ * facade delegates to that older transport without running middleware twice.
+ * This preserves wrapper order across await, concurrency and final disposal.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 export type FetchPipelineNext = (
 	input: Parameters<typeof fetch>[0],
 	init?: RequestInit,
-) => Promise<Response>;
+) => Promise<Response>
 
 export type FetchMiddleware = (args: {
-	input: Parameters<typeof fetch>[0];
-	init?: RequestInit;
-	next: FetchPipelineNext;
-}) => Promise<Response>;
+	input: Parameters<typeof fetch>[0]
+	init?: RequestInit
+	next: FetchPipelineNext
+}) => Promise<Response>
 
 export type FetchMiddlewareRegistration = {
-	name: string;
-	priority: number;
-	middleware: FetchMiddleware;
-};
+	name: string
+	priority: number
+	middleware: FetchMiddleware
+}
 
 export type FetchPipelineState = {
-	getUnderlyingFetch: () => typeof fetch;
-	setUnderlyingFetch: (nextFetch: typeof fetch) => void;
-	middlewares: FetchMiddlewareRegistration[];
-	installed: boolean;
-	patchedFetch?: typeof fetch;
-};
-
-/**
- * DSH-scoped pipeline key. DSH plugins are separate packages, so the chain
- * uses a dedicated symbol — nothing else should splice into the
- * harness's global fetch unless it opts into this exact symbol.
- */
-const FETCH_PIPELINE_KEY = Symbol.for("dsh-custom-header.fetch.pipeline.v1");
-
-type GlobalWithFetchPipeline = typeof globalThis & {
-	[FETCH_PIPELINE_KEY]?: FetchPipelineState;
-};
-
-function getGlobal(): GlobalWithFetchPipeline {
-	return globalThis as GlobalWithFetchPipeline;
+	getUnderlyingFetch: () => typeof fetch
+	setUnderlyingFetch: (nextFetch: typeof fetch) => void
+	middlewares: FetchMiddlewareRegistration[]
+	installed: boolean
+	patchedFetch?: typeof fetch
 }
 
-function compose(state: FetchPipelineState): typeof fetch {
-	const ordered = [...state.middlewares].sort((a, b) => a.priority - b.priority);
+interface Transport {
+	id: number
+	fetch: typeof fetch
+	call: typeof fetch
+}
 
-	const callAt = (
-		index: number,
-		input: Parameters<typeof fetch>[0],
-		init?: RequestInit,
-	): Promise<Response> => {
-		if (index >= ordered.length) {
-			return state.getUnderlyingFetch()(input, init);
+interface PipelineRuntime {
+	version: 2
+	current: Transport
+	createTransport: (nextFetch: typeof fetch) => Transport
+	scope: AsyncLocalStorage<Transport | undefined>
+	original?: PropertyDescriptor
+	get?: () => typeof fetch
+	set?: (nextFetch: typeof fetch) => void
+	assigned: boolean
+	lostOwnership: boolean
+}
+
+interface ManagedPipelineState extends FetchPipelineState {
+	runtime: PipelineRuntime
+}
+
+const FETCH_PIPELINE_KEY = Symbol.for('dsh-custom-header.fetch.pipeline.v1')
+type GlobalWithPipeline = typeof globalThis & { [FETCH_PIPELINE_KEY]?: FetchPipelineState }
+
+function getGlobal(): GlobalWithPipeline {
+	return globalThis as GlobalWithPipeline
+}
+
+function createDispatcher(state: ManagedPipelineState, transport: Transport): typeof fetch {
+	return async (input, init) => {
+		const activeTransport = state.runtime.scope.getStore()
+		if (activeTransport && activeTransport.id > transport.id) {
+			// Calling a captured predecessor is transport delegation, not a new root request.
+			return transport.call(input, init)
 		}
-
-		const current = ordered[index];
-		return current.middleware({
-			input,
-			init,
-			next: (nextInput, nextInit) => callAt(index + 1, nextInput, nextInit),
-		});
-	};
-
-	return ((input: Parameters<typeof fetch>[0], init?: RequestInit) =>
-		callAt(0, input, init)) as typeof fetch;
+		const ordered = [...state.middlewares].sort((a, b) => a.priority - b.priority)
+		const callAt: (index: number, input: Parameters<typeof fetch>[0], init?: RequestInit) => Promise<Response> = (index, input, init) => {
+			if (index === ordered.length) return transport.call(input, init)
+			return ordered[index].middleware({
+				input,
+				init,
+				next: (nextInput, nextInit) => callAt(index + 1, nextInput, nextInit),
+			})
+		}
+		// A fresh request from a wrapper must not lend its transport marker to middleware.
+		return state.runtime.scope.run(undefined, () => callAt(0, input, init))
+	}
 }
 
-export function ensureFetchPipeline(): FetchPipelineState {
-	const g = getGlobal();
-	if (g[FETCH_PIPELINE_KEY]) {
-		return g[FETCH_PIPELINE_KEY]!;
+function createState(initialFetch: typeof fetch, target?: FetchPipelineState): ManagedPipelineState {
+	const scope = new AsyncLocalStorage<Transport | undefined>()
+	let sequence = 0
+	const createTransport = (nextFetch: typeof fetch): Transport => {
+		const transport: Transport = {
+			id: ++sequence,
+			fetch: nextFetch,
+			call: (input, init) => scope.run(transport, () => nextFetch.call(globalThis, input, init)),
+		}
+		return transport
 	}
-
-	let underlyingFetch: typeof fetch = globalThis.fetch;
-	const state: FetchPipelineState = {
-		getUnderlyingFetch: () => underlyingFetch,
-		setUnderlyingFetch: (nextFetch) => {
-			underlyingFetch = nextFetch;
+	const runtime: PipelineRuntime = {
+		version: 2,
+		current: createTransport(initialFetch),
+		createTransport,
+		scope,
+		assigned: false,
+		lostOwnership: false,
+	}
+	// Closures must own the returned object, including an upgraded legacy state.
+	const state = (target ?? {}) as ManagedPipelineState
+	Object.assign(state, {
+		runtime,
+		getUnderlyingFetch: () => runtime.current.call,
+		setUnderlyingFetch(nextFetch: typeof fetch) {
+			if (nextFetch === state.patchedFetch) return
+			if (typeof nextFetch !== 'function') throw new TypeError('fetch transport must be a function')
+			runtime.current = createTransport(nextFetch)
+			state.patchedFetch = createDispatcher(state, runtime.current)
+			runtime.assigned = true
 		},
 		middlewares: [],
 		installed: false,
-	};
+		patchedFetch: undefined,
+	})
+	return state
+}
 
-	g[FETCH_PIPELINE_KEY] = state;
-	return state;
+export function ensureFetchPipeline(): FetchPipelineState {
+	const global = getGlobal()
+	const existing = global[FETCH_PIPELINE_KEY]
+	if (existing) {
+		if ((existing as ManagedPipelineState).runtime?.version === 2) return existing
+		// Legacy accessors never saved their original descriptor or captured transport.
+		// Reusing a live one would retain the very recursive closures being replaced.
+		if (existing.installed || existing.middlewares.length > 0) {
+			throw new Error('A legacy dsh-custom-header fetch pipeline is active; restart DSH before loading this version')
+		}
+		return createState(existing.getUnderlyingFetch(), existing)
+	}
+	const state = createState(globalThis.fetch)
+	global[FETCH_PIPELINE_KEY] = state
+	return state
+}
+
+function ownsDescriptor(state: ManagedPipelineState): boolean {
+	const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'fetch')
+	return descriptor?.configurable === true
+		&& descriptor.enumerable === (state.runtime.original?.enumerable ?? true)
+		&& descriptor.get === state.runtime.get
+		&& descriptor.set === state.runtime.set
+}
+
+function uninstall(state: ManagedPipelineState): void {
+	const runtime = state.runtime
+	if (state.installed && ownsDescriptor(state)) {
+		const original = runtime.original
+		if (original) {
+			const restored = 'value' in original && runtime.assigned
+				? { ...original, value: runtime.current.fetch }
+				: original
+			Object.defineProperty(globalThis, 'fetch', restored)
+		} else if (runtime.assigned) {
+			Object.defineProperty(globalThis, 'fetch', {
+				value: runtime.current.fetch, writable: true, enumerable: true, configurable: true,
+			})
+		} else {
+			Reflect.deleteProperty(globalThis, 'fetch')
+		}
+	}
+	state.installed = false
+	runtime.assigned = false
+	runtime.lostOwnership = false
+	runtime.original = undefined
+	runtime.get = undefined
+	runtime.set = undefined
 }
 
 export function installFetchPipeline(): void {
-	const state = ensureFetchPipeline();
-	if (state.installed) {
-		state.patchedFetch = compose(state);
-		return;
+	const state = ensureFetchPipeline() as ManagedPipelineState
+	const runtime = state.runtime
+	if (state.middlewares.length === 0) {
+		uninstall(state)
+		return
 	}
-
-	const prevDesc = Object.getOwnPropertyDescriptor(globalThis, "fetch");
-	state.patchedFetch = compose(state);
-
-	Object.defineProperty(globalThis, "fetch", {
+	if (state.installed) {
+		if (!ownsDescriptor(state)) {
+			state.installed = false
+			runtime.lostOwnership = true
+		}
+		return
+	}
+	if (runtime.lostOwnership) return
+	const original = Object.getOwnPropertyDescriptor(globalThis, 'fetch')
+	if (original?.configurable === false) throw new TypeError('Cannot install middleware on a non-configurable fetch property')
+	const currentFetch = globalThis.fetch
+	if (typeof currentFetch !== 'function') throw new TypeError('fetch transport must be a function')
+	// An explicit setUnderlyingFetch before first installation still owns the transport.
+	if (!runtime.assigned) runtime.current = runtime.createTransport(currentFetch)
+	state.patchedFetch = createDispatcher(state, runtime.current)
+	const get = () => state.patchedFetch!
+	const writable = original === undefined || ('value' in original ? original.writable !== false : original.set !== undefined)
+	const set = writable ? (nextFetch: typeof fetch) => {
+		if (nextFetch === state.patchedFetch) return
+		if (typeof nextFetch !== 'function') throw new TypeError('fetch transport must be a function')
+		original?.set?.call(globalThis, nextFetch)
+		const effectiveFetch = original?.get ? original.get.call(globalThis) : nextFetch
+		state.setUnderlyingFetch(effectiveFetch)
+	} : undefined
+	Object.defineProperty(globalThis, 'fetch', {
 		configurable: true,
-		enumerable: prevDesc?.enumerable ?? true,
-		get() {
-			return state.patchedFetch!;
-		},
-		set(newFetch: typeof fetch) {
-			if (newFetch === state.patchedFetch) return;
-			prevDesc?.set?.call(globalThis, newFetch);
-			state.setUnderlyingFetch(newFetch);
-			state.patchedFetch = compose(state);
-		},
-	});
-
-	state.installed = true;
+		enumerable: original?.enumerable ?? true,
+		get,
+		set,
+	})
+	runtime.original = original
+	runtime.get = get
+	runtime.set = set
+	runtime.assigned = false
+	state.installed = true
 }
 
 export function registerFetchMiddleware(registration: FetchMiddlewareRegistration): () => void {
-	const state = ensureFetchPipeline();
-	const existingIndex = state.middlewares.findIndex((m) => m.name === registration.name);
-	if (existingIndex >= 0) {
-		state.middlewares.splice(existingIndex, 1, registration);
-	} else {
-		state.middlewares.push(registration);
+	const state = ensureFetchPipeline()
+	const owned = { ...registration }
+	const index = state.middlewares.findIndex((entry) => entry.name === owned.name)
+	const previous = index >= 0 ? state.middlewares[index] : undefined
+	if (index >= 0) state.middlewares[index] = owned
+	else state.middlewares.push(owned)
+	try {
+		installFetchPipeline()
+	} catch (error) {
+		if (previous) state.middlewares[index] = previous
+		else state.middlewares.splice(state.middlewares.indexOf(owned), 1)
+		throw error
 	}
-	installFetchPipeline();
 	return () => {
-		// A later registration with the same name owns its own lifetime.
-		const index = state.middlewares.indexOf(registration);
-		if (index < 0) return;
-		state.middlewares.splice(index, 1);
-		installFetchPipeline();
-	};
+		// Only this exact registration is owned by this disposer.
+		const index = state.middlewares.indexOf(owned)
+		if (index < 0) return
+		state.middlewares.splice(index, 1)
+		installFetchPipeline()
+	}
 }

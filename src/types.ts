@@ -2,8 +2,8 @@
  * Gateway client-signature profile ids and guards.
  *
  * The profile vocabulary, host matching, and resolution rules follow the
- * gateway client-restriction vocabulary. DSH has no per-request header
- * hook, so the fetch transport layer only sees the request URL. `resolveProfileForUrl()` maps the URL onto the same
+ * gateway client-restriction vocabulary. The provider-agnostic fetch transport
+ * layer sees the request URL plus the bound LLM scope. `resolveProfileForUrl()` maps the URL onto the same
  * semantics (anthropic-messages ↔ `/v1/messages*`, openai family otherwise).
  */
 export type GatewayClientProfileId =

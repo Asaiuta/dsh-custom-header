@@ -40,24 +40,36 @@ are never touched.
 
 ## How it works
 
-`apply` registers four middlewares into the shared pipeline, each re-reading a
+`apply` registers five middlewares into the shared pipeline, each re-reading a
 snapshot that `loader/volatile-update` refreshes (a settings save therefore
 lands in the next request — no restart):
 
 | priority | middleware | what it does |
 |---|---|---|
-| 5 | `url-rewrite` | path matching + `appendQuery` / replacement, host-gated |
+| 5 | `url-rewrite` | path matching + `appendQuery` / replacement, provider-gated |
 | 6 | `header-strip` | `X-Stainless-*` and runtime fingerprint removal, on profiles that ask for it |
 | 7 | `header-inject` | the resolved profile's identity headers + `extraHeaders` |
 | 8 | `body-patch` | Anthropic identity body patch; opencode Zen `/zen` → `/inference` + `bash`/`read` tool stubs (free models only) |
+| 9 | `codex-responses` | opt-in defaults and session headers for existing streaming Responses requests |
 
-The chain mechanics: an accessor `fetch` on `globalThis` whose setter keeps the
-underlying fetch in sync; middlewares compose on every (re)install, priority
-ascending; each receives `{ input, init, next }` and may call `next` with
-rewritten input. The pipeline is vendored from
-[`@aizigao/pi-fetch-pipeline`](https://github.com/aizigao/pi-fetch-pipeline)
-(MIT), re-keyed for DSH so multiple plugins can coexist without clobbering each
-other's chains.
+Every stage is owned by the plugin fiber and removed on disposal. Header changes
+preserve a Request's original headers unless init.headers explicitly replaces them.
+
+The `globalThis.fetch` accessor creates an immutable transport facade for each
+assignment. Each new root request snapshots the current middleware order.
+A wrapper's captured previous fetch delegates to that older transport without
+running middleware again; `AsyncLocalStorage` isolates asynchronous and
+concurrent calls. Final disposal restores only a descriptor still owned by the
+pipeline, preserves later wrappers and never overwrites a foreign
+`Object.defineProperty` takeover.
+
+Captured previous fetch inside a wrapper means transport delegation. Use the
+current `globalThis.fetch` for a new independent request; middleware child
+requests still enter the pipeline normally. An already installed legacy pipeline
+needs a DSH restart for this upgrade: it never recorded the original descriptor
+or transport snapshots, so live migration is unsafe. This implementation evolved
+from [`@aizigao/pi-fetch-pipeline`](https://github.com/aizigao/pi-fetch-pipeline)
+(MIT) and retains the DSH-specific symbol key.
 
 Session-scoped ids (`x-opencode-session`, `X-Claude-Code-Session-Id`,
 `metadata.user_id`) cannot be read from a URL, so the plugin wraps the
@@ -131,6 +143,31 @@ the protocol itself. Reaching `cloudcode-pa.googleapis.com` directly additionall
 needs the Gemini request envelope and an OAuth bearer token, which are outside a
 header plugin's reach — see *Known residuals & limits*.
 
+## Codex Responses compatibility
+
+`codexResponses: true` enables an additional stage for listed providers using a
+Codex preset and an existing streaming `POST …/responses` request. It adds
+`session-id`, `thread-id`, `x-client-request-id` and missing
+`store` / `tools` / `tool_choice` / `parallel_tool_calls` / `prompt_cache_key`
+fields, while merging `reasoning.encrypted_content` into `include`. Explicit
+caller values, tools, instructions and custom headers survive. Codex presets
+also remove all explicit `X-Stainless-*` headers.
+It also adds native `x-codex-exclude` / `x-codex-exclude-stream-fields` defaults
+and a string-valued `client_metadata` map. Custom cache keys never replace real
+session/thread identity. Public DSH `session/event` start/end observations enable
+stable derived turn IDs and pin the first successful SSE `x-codex-turn-state`
+token to that turn, endpoint and authentication owner. Explicit headers win.
+Auxiliary `purpose` calls and unknown/restored turns do not share turn routing.
+Window, installation, parent/root and sandbox fields are not invented, and no
+unsupported beta capability is advertised. DSH-derived IDs are not native Codex UUIDs.
+
+
+The switch defaults to **false**. The provider must already speak Responses:
+Chat Completions, compact and non-streaming requests are not converted. JSON
+strings and byte buffers are supported; compressed bodies and Request-only
+streams pass through. This does not reproduce WebSocket state, authentication,
+attestation or TLS fingerprints. Node may still add headers below fetch.
+
 ## Truthfulness verification (Codex presets)
 
 Codex identity fields were checked against primary sources:
@@ -147,7 +184,7 @@ Codex identity fields were checked against primary sources:
   with the terminal token from `codex-rs/terminal-detection/src/lib.rs`
   (`WindowsTerminal` for Windows Terminal, `xterm-256color` from `TERM`, …).
   A literal `terminal` tail matches no real build and was replaced.
-  `0.147.0` is the current release (rust-v0.147.0, 2026-08-07).
+  `0.147.0` is the pinned baseline (rust-v0.147.0, 2026-08-07), not the latest release.
 - **`codex_app/` + `Originator: codex_app`** — the desktop shell is
   closed-source; `codex_app` is the client family's own identity string.
   The full UA is a measured capture; override via `codexDesktopVersion`.
@@ -173,9 +210,9 @@ Codex identity fields were checked against primary sources:
 
 ```bash
 # Desktop
-dsh plugin --profile desktop add https://github.com/Asaiuta/dsh-custom-header/releases/download/v0.6.0/dsh-custom-header-0.6.0.tgz
+dsh plugin --profile desktop add https://github.com/Asaiuta/dsh-custom-header/releases/download/v0.7.0/dsh-custom-header-0.7.0.tgz
 # Web
-dsh plugin --profile web add https://github.com/Asaiuta/dsh-custom-header/releases/download/v0.6.0/dsh-custom-header-0.6.0.tgz
+dsh plugin --profile web add https://github.com/Asaiuta/dsh-custom-header/releases/download/v0.7.0/dsh-custom-header-0.7.0.tgz
 ```
 
 From a local checkout: `npm run build`, then `dsh plugin --profile web add file:$(pwd)`.
@@ -193,6 +230,7 @@ dsh-custom-header:
   codexFallback: codex_desktop
   codexCliVersion: 0.147.0
   codexDesktopVersion: 1.2026.0628
+  codexResponses: false      # opt-in: existing streaming Responses only
   claudeCliVersion: 2.1.220
   antigravityVersion: 2.24.0
   # anthropicBeta: "claude-code-20250219,interleaved-thinking-2025-05-14,…"  # anthropic-beta header (claude_code_messages)
@@ -227,7 +265,7 @@ edited was the exact weirdness this layout removed:
 
 | page | fields |
 | --- | --- |
-| Identity & gateway | `providers`, `codexFallback`, `claudeSystemBlock` |
+| Identity & gateway | `providers`, `codexFallback`, `codexResponses`, `claudeSystemBlock` |
 | Version headers | `claudeCliVersion`, `codexCliVersion`, `codexDesktopVersion`, `anthropicBeta`, `opencodeVersion`, `opencodeClient`, `opencodeProject`, `opencodeZenFree`, `antigravityVersion` |
 | Advanced | `extraHeaders`, `urlRewrites` |
 

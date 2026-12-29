@@ -243,6 +243,15 @@ export const FIELDS: readonly FieldDef[] = [
 	{ field: 'profile', label: 'profile', hint: 'profileHint', kind: 'hidden', spec: (field) => enumField(field, PROFILE_IDS) },
 
 	{ field: 'codexFallback', label: 'codexFallback', hint: 'codexFallbackHint', kind: 'segmented', options: CODEX_VARIANTS, spec: (field) => enumField(field, CODEX_VARIANTS.map((option) => option.value)) },
+	{ field: 'codexResponses', label: 'codexResponses', hint: 'codexResponsesHint', kind: 'switch', help: { label: 'helpLabel', content: 'codexResponsesHelp' }, spec: boolField },
+	{
+		field: 'codexToolCompatibility',
+		label: 'codexToolCompatibility',
+		hint: 'codexToolCompatibilityHint',
+		kind: 'switch',
+		help: { label: 'helpLabel', content: 'codexToolCompatibilityHelp' },
+		spec: boolField,
+	},
 	{
 		field: 'providers',
 		label: 'providers',
@@ -502,7 +511,12 @@ export function Field(props: {
 					onChange={onChange}
 				/>
 			) : null}
-			{hint}
+			{def.kind === 'switch' && def.help && !invalid ? (
+				<details className="dch-hint">
+					<summary title={t(def.help.label)}>{t(def.hint)}</summary>
+					{t(def.help.content)}
+				</details>
+			) : hint}
 		</div>
 	)
 }

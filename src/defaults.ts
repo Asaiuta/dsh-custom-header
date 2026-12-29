@@ -24,7 +24,8 @@ export const DEFAULT_OPENCODE_VERSION = '1.19.0'
 
 /**
  * codex engine version claimed by the codex-tui preset (openai/codex
- * rust-v0.147.0, 2026-08-07). The version stays truthful.
+ * rust-v0.147.0, 2026-08-07). This is a pinned compatibility baseline,
+ * not a claim that it is the latest installed or upstream release.
  */
 export const DEFAULT_CODEX_CLI_VERSION = '0.147.0'
 

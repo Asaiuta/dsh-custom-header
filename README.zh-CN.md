@@ -35,7 +35,7 @@ fetch 席位的代价是：仅靠 URL 识别不出请求来自哪个 provider；
 
 ## 工作机制
 
-`apply` 向共享管道注册四个中间件，每个都按需重读一份快照，而快照由
+`apply` 向共享管道注册五个中间件，每个都按需重读一份快照，而快照由
 `loader/volatile-update` 刷新（所以设置页保存的修改对下一次请求即生效，无需重启）：
 
 | 优先级 | 中间件 | 做什么 |
@@ -44,12 +44,22 @@ fetch 席位的代价是：仅靠 URL 识别不出请求来自哪个 provider；
 | 6 | `header-strip` | 按预设要求剥离 `X-Stainless-*` 与运行时指纹头 |
 | 7 | `header-inject` | 注入解析出的预设身份头 + `extraHeaders` |
 | 8 | `body-patch` | Anthropic 身份 body 补丁；opencode Zen `/zen` → `/inference` + `bash`/`read` 工具桩（仅免费模型） |
+| 9 | `codex-responses` | 默认关闭，为已有的流式 Responses 请求补充缺省字段与会话头 |
 
-链条机制：`globalThis` 上一个访问器形式的 `fetch`，其 setter 保持底层 fetch
-同步；中间件在每次（重）安装时按优先级升序组合；每个中间件收到
-`{ input, init, next }`，可以用改写过的 input 调 `next`。管道 vendored 自
-[`@aizigao/pi-fetch-pipeline`](https://github.com/aizigao/pi-fetch-pipeline)
-（MIT），重新定了 DSH 专用 key，使多个插件能在同一进程共存而不互相踩链。
+中间件归插件 fiber 管理，卸载时全部移除。修改 Request 请求头时保留原有头；
+调用方传入 init.headers 时遵守 fetch 的整组替换语义。
+
+链条机制：`globalThis.fetch` 的访问器按每次赋值创建不可变的 transport facade；
+每个新请求按优先级快照当前中间件。wrapper 调用捕获的旧 fetch 时，只走对应的旧
+transport，不重复执行中间件；`AsyncLocalStorage` 保持异步与并发调用隔离。
+最后一个中间件卸载时，仅恢复仍由本管道持有的属性描述符，并保留后来添加的 wrapper。
+外部 `Object.defineProperty` 接管不会被覆盖。
+
+约定：wrapper 里的 captured previous fetch 代表 transport delegation。要发一个新的
+独立请求，使用当前 `globalThis.fetch`；中间件内部的新请求照常进入管道。旧版本已安装
+的管道缺失原描述符与 transport 快照，升级时需重启 DSH，不能安全原地热迁移。
+此管道由 [`@aizigao/pi-fetch-pipeline`](https://github.com/aizigao/pi-fetch-pipeline)
+（MIT）的早期实现演进，保留 DSH 专用 symbol key。
 
 会话级 id（`x-opencode-session`、`X-Claude-Code-Session-Id`、`metadata.user_id`）
 没法从 URL 里读出来，所以插件包装了 `llm/stream` 瀑布：每次适配器流迭代——
@@ -116,6 +126,26 @@ id 方案（`msg_` 升序 / `ses_` 降序，`hex12` + base62）与 Claude Code 2
 信封与 OAuth bearer token——这两样都超出 header 插件的职责，见
 「已知残留与限制」。
 
+## Codex Responses 兼容
+
+`codexResponses: true` 为勾选 provider 的 Codex 预设增加一个中间件，仅处理已有的
+流式 `POST …/responses`。它补充 `session-id`、`thread-id`、`x-client-request-id`，
+以及缺省的 `store` / `tools` / `tool_choice` / `parallel_tool_calls` / `prompt_cache_key`，
+并将 `reasoning.encrypted_content` 合并进 `include`。调用方明确设置的值、工具 schema、
+指令与自定义请求头保留。Codex 预设同时会移除所有显式 `X-Stainless-*` 请求头。
+同时补充原生 `x-codex-exclude` / `x-codex-exclude-stream-fields` 缺省值与字符串型
+`client_metadata`。自定义缓存 key 不替代真实会话/线程身份。通过公开的 DSH
+`session/event` 观测 turn/start/end 后，生成稳定的逐轮关联 UUID，并将成功 SSE
+响应的首个 `x-codex-turn-state` 固定在同一轮、端点与认证归属内；显式请求头优先。
+辅助 `purpose` 调用、未观测到 start 的 turn 不共享路由。窗口、安装、父/根线程与
+sandbox 信息缺失时省略，不虚报 beta 能力；DSH 派生 UUID 不等于原生 Codex 的生成策略。
+
+
+该开关默认 **false**，provider 必须已使用 Responses 协议。Chat Completions、compact
+和非流式请求不转换。支持 JSON 字符串和字节缓冲区，已压缩 body 与只有 Request 内部
+流的请求原样通过。它不复刻 WebSocket 状态、认证、证明签名或 TLS 指纹；Node 仍可能
+在 fetch 以下自动添加部分请求头。
+
 ## 真实性核对（Codex 预设）
 
 Codex 身份字段逐项对照一手来源：
@@ -131,8 +161,8 @@ Codex 身份字段逐项对照一手来源：
   `{originator}/{版本} ({os_type} {os_version}; {arch}) {终端token}`，终端
   token 来自 `codex-rs/terminal-detection/src/lib.rs`（Windows Terminal →
   `WindowsTerminal`，TERM 环境 → `xterm-256color` 等）。写死的 `terminal`
-  尾部不存在于任何真实 Codex 构建，已替换。版本为当前最新 `0.147.0`
-  （rust-v0.147.0，2026-08-07 发布）。
+  尾部不存在于任何真实 Codex 构建，已替换。版本钉在 `0.147.0`
+  （rust-v0.147.0，2026-08-07 发布），并不代表上游最新版本。
 - **`codex_app/` + `Originator: codex_app`** —— 桌面壳闭源；完整 UA 为实测值，
   可用 `codexDesktopVersion` 覆盖。
 - **codex_claude_plugin** —— Claude Code UA 格式，`0.5.0` 是真实旧版本；
@@ -153,9 +183,9 @@ Codex 身份字段逐项对照一手来源：
 
 ```bash
 # 桌面端
-dsh plugin --profile desktop add https://github.com/Asaiuta/dsh-custom-header/releases/download/v0.6.0/dsh-custom-header-0.6.0.tgz
+dsh plugin --profile desktop add https://github.com/Asaiuta/dsh-custom-header/releases/download/v0.7.0/dsh-custom-header-0.7.0.tgz
 # Web 端
-dsh plugin --profile web add https://github.com/Asaiuta/dsh-custom-header/releases/download/v0.6.0/dsh-custom-header-0.6.0.tgz
+dsh plugin --profile web add https://github.com/Asaiuta/dsh-custom-header/releases/download/v0.7.0/dsh-custom-header-0.7.0.tgz
 ```
 
 本地仓库开发：先 `npm run build`（`lib/` 不入库），再 `dsh plugin --profile web add file:$(pwd)`。
@@ -175,6 +205,7 @@ dsh-custom-header:
   codexFallback: codex_desktop
   codexCliVersion: 0.147.0
   codexDesktopVersion: 1.2026.0628
+  codexResponses: false      # 默认关闭，仅增强已有流式 Responses 请求
   claudeCliVersion: 2.1.220
   antigravityVersion: 2.24.0
   # anthropicBeta: "claude-code-20250219,interleaved-thinking-2025-05-14,…"  # anthropic-beta 头（claude_code_messages）
@@ -206,7 +237,7 @@ provider 自身的 base URL 照常指向网关即可——本插件从不碰 pro
 
 | 页面 | 字段 |
 | --- | --- |
-| 身份与网关 | `providers`、`codexFallback`、`claudeSystemBlock` |
+| 身份与网关 | `providers`、`codexFallback`、`codexResponses`、`claudeSystemBlock` |
 | 版本与请求头 | `claudeCliVersion`、`codexCliVersion`、`codexDesktopVersion`、`anthropicBeta`、`opencodeVersion`、`opencodeClient`、`opencodeProject`、`opencodeZenFree`、`antigravityVersion` |
 | 高级 | `extraHeaders`、`urlRewrites` |
 

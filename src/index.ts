@@ -2,8 +2,9 @@
  * dsh-custom-header — gateway client-signature injection for DeepSeek
  * Harness (DSH), at the fetch transport layer.
  *
- * Modifies outbound LLM requests one layer below the LLM seam: DSH has no
- * per-request header hook, so client-identity header presets mirroring real
+ * Modifies outbound LLM requests one layer below the LLM seam. llm-pi-ai 0.3 has
+ * a provider-specific header hook; the shared fetch seat also covers SDK-added
+ * fingerprints and body changes across providers. Client presets mirroring real
  * Codex / Claude Code / opencode / Google Antigravity clients, X-Stainless
  * fingerprint stripping, URL rewrites and request-body patches all live in
  * one fetch middleware chain (a `globalThis.fetch` patch keyed by a
@@ -14,6 +15,8 @@
  *   - URL rewrite           → `dsh-custom-header-url-rewrite` (priority 5)
  *   - body patch            → `dsh-custom-header-body-patch` (priority 8;
  *     Anthropic identity patch + opencode Zen free tier)
+ *   - Codex Responses       → defaults + metadata + same-turn routing (priority 9)
+ *   - turn scoping          → public session/event start/end observations
  *   - session id scoping    → per-conversation ids via
  *     `GenerateOptions.sessionId` + AsyncLocalStorage (session-context.ts)
  *   - 403 diagnostics       → `llm/stream` waterfall observer
@@ -59,6 +62,8 @@ import { registerFetchMiddleware } from './fetch-pipeline.ts'
 import { createHeaderStripMiddleware, createHeaderInjectMiddleware } from './header-inject.ts'
 import { createUrlRewriteMiddleware } from './url-rewrite.ts'
 import { createBodyPatchMiddleware } from './body-patch.ts'
+import { createCodexResponsesMiddleware } from './codex-responses.ts'
+import { createCodexTurnTracker } from './codex-turns.ts'
 import { format403Hint } from './response-hints.ts'
 import { requestScope, providerOf } from './session-context.ts'
 import type { GatewayClientProfileId } from './types.ts'
@@ -120,7 +125,7 @@ export function apply(ctx: Context, config?: ConfigType): void {
 	// ---- fetch middleware chain (priority ascending) ----
 	// Each middleware re-reads `state` per request, so a volatile update is
 	// visible to the very next request without re-registering anything.
-	registerFetchMiddleware({
+	ctx.effect(() => registerFetchMiddleware({
 		name: 'dsh-custom-header-url-rewrite',
 		priority: 5,
 		middleware: createUrlRewriteMiddleware(() => ({
@@ -128,31 +133,39 @@ export function apply(ctx: Context, config?: ConfigType): void {
 			providers: state.config.providers,
 			rewrites: state.config.urlRewrites,
 		})),
-	})
-	registerFetchMiddleware({
+	}), 'dsh-custom-header: URL rewrite')
+	ctx.effect(() => registerFetchMiddleware({
 		name: 'dsh-custom-header-header-strip',
 		priority: 6,
 		middleware: createHeaderStripMiddleware(() => ({
 			profile: state.profile,
 			config: state.config,
 		})),
-	})
-	registerFetchMiddleware({
+	}), 'dsh-custom-header: header strip')
+	ctx.effect(() => registerFetchMiddleware({
 		name: 'dsh-custom-header-header-inject',
 		priority: 7,
 		middleware: createHeaderInjectMiddleware(() => ({
 			profile: state.profile,
 			config: state.config,
 		})),
-	})
-	registerFetchMiddleware({
+	}), 'dsh-custom-header: header inject')
+	ctx.effect(() => registerFetchMiddleware({
 		name: 'dsh-custom-header-body-patch',
 		priority: 8,
 		middleware: createBodyPatchMiddleware(() => ({
 			profile: state.profile,
 			config: state.config,
 		})),
-	})
+	}), 'dsh-custom-header: body patch')
+	ctx.effect(() => registerFetchMiddleware({
+		name: 'dsh-custom-header-codex-responses',
+		priority: 9,
+		middleware: createCodexResponsesMiddleware(() => ({
+			profile: state.profile,
+			config: state.config,
+		})),
+	}), 'dsh-custom-header: Codex Responses')
 
 	// ---- session-scoped ids + provider scope + 403 diagnostics ----
 	// Every iteration of an adapter's stream (including the fetch it issues)
@@ -162,14 +175,20 @@ export function apply(ctx: Context, config?: ConfigType): void {
 	// conversation instead of sharing one process-wide id, and gate every
 	// profile on the provider route key rather than the request host.
 	const logger = ctx.logger
+	const turns = createCodexTurnTracker()
+	// dsh-session 0.3 exposes synchronous post-commit observations. No service ownership is required.
+	ctx.on('session/event', turns.observe)
+	ctx.on('session/disposed', turns.dispose)
+	ctx.effect(() => () => turns.clear(), 'dsh-custom-header: live Codex turn scope')
 	ctx.on('llm/stream', function (_options: GenerateOptions, next: () => AsyncIterable<StreamChunk>) {
-		const inner = next()
-		const iterator = inner[Symbol.asyncIterator]()
 		const sessionKey = String(_options.sessionId ?? '')
 		const provider = typeof _options.provider === 'string' && _options.provider.length > 0
 			? _options.provider
 			: undefined
-		const scope = { sessionKey, provider }
+		// Auxiliary calls (titles, summaries, etc.) must not share an agent turn's routing token.
+		const scope = { sessionKey, provider, turn: _options.purpose === undefined ? turns.current(sessionKey) : undefined }
+		// Some adapters dispatch during construction rather than their first next().
+		const iterator = requestScope.run(scope, () => next()[Symbol.asyncIterator]())
 
 		const observe = (result: IteratorResult<StreamChunk>): IteratorResult<StreamChunk> => {
 			const chunk = result.done ? undefined : result.value
@@ -276,9 +295,11 @@ function diagnostics(ctx: Context, state: RuntimeState): void {
 		`  effective: ${effectiveStatus(state)}`,
 		`  providers: ${config.providers.length ? config.providers.join(', ') : '(empty = nothing is touched)'}`,
 		`  codexFallback: ${config.codexFallback}`,
+		`  codexResponses: ${config.codexResponses} (streaming Responses only; caller values preserved)`,
+		`  codexToolCompatibility: ${config.codexToolCompatibility} (request-side tool formatting; names and arguments preserved)`,
 		`  claudeCliVersion: ${config.claudeCliVersion} · opencodeVersion: ${config.opencodeVersion} · antigravityVersion: ${config.antigravityVersion}`,
 		`  urlRewrites: ${Object.keys(config.urlRewrites).length ? `${Object.keys(config.urlRewrites).length} rule(s), providers-gated` : 'none'}`,
-		`  transport: fetch pipeline (strip+inject+rewrite+body-patch), provider-scoped (llm/stream options.provider)`,
+		`  transport: fetch pipeline (strip+inject+rewrite+body-patch+codex-responses), provider-scoped (llm/stream options.provider)`,
 		`  session ids: per-conversation (GenerateOptions.sessionId), x-opencode-request regenerates per request`,
 	]
 	for (const line of lines) {
@@ -296,6 +317,8 @@ export { registerFetchMiddleware, ensureFetchPipeline, type FetchMiddleware } fr
 export { rewritePath, rewriteUrlIfNeeded, withUrl, type UrlRewriteTarget, type UrlRewriteContext } from './url-rewrite.ts'
 export { createHeaderStripMiddleware, createHeaderInjectMiddleware } from './header-inject.ts'
 export { createBodyPatchMiddleware } from './body-patch.ts'
+export { createCodexResponsesMiddleware, patchCodexResponsesPayload, codexSessionId } from './codex-responses.ts'
+export { patchCodexToolCompatibility } from './codex-tools.ts'
 export { createUrlRewriteMiddleware } from './url-rewrite.ts'
 export { requestScope, sessionKeyOf, providerOf, type RequestScope } from './session-context.ts'
 

@@ -29,6 +29,10 @@ export interface CustomHeaderConfig {
 	codexCliVersion?: string;
 	/** Override codex_app/x.y.z (default 1.2026.0628). */
 	codexDesktopVersion?: string;
+	/** Add Codex defaults and session headers to streaming Responses requests. No protocol conversion. */
+	codexResponses?: boolean;
+	/** Normalize DSH function tools in streaming Codex Responses requests, independently of codexResponses. */
+	codexToolCompatibility?: boolean;
 	/** Override opencode/x.y.z (default 1.19.0). */
 	opencodeVersion?: string;
 	/** Override antigravity/hub/x.y.z (default 2.24.0). */
@@ -55,6 +59,8 @@ export interface ResolvedCustomHeaderConfig {
 	claudeCliVersion: string;
 	codexCliVersion: string;
 	codexDesktopVersion: string;
+	codexResponses: boolean;
+	codexToolCompatibility: boolean;
 	anthropicBeta: string;
 	opencodeVersion: string;
 	antigravityVersion: string;
@@ -73,6 +79,8 @@ export const CUSTOM_HEADER_DEFAULTS: ResolvedCustomHeaderConfig = {
 	claudeCliVersion: DEFAULT_CLAUDE_CLI_VERSION,
 	codexCliVersion: DEFAULT_CODEX_CLI_VERSION,
 	codexDesktopVersion: DEFAULT_CODEX_DESKTOP_VERSION,
+	codexResponses: false,
+	codexToolCompatibility: false,
 	anthropicBeta: DEFAULT_ANTHROPIC_BETA,
 	opencodeVersion: DEFAULT_OPENCODE_VERSION,
 	antigravityVersion: DEFAULT_ANTIGRAVITY_VERSION,
@@ -139,6 +147,8 @@ function mergeRaw(
 	if (typeof raw.claudeCliVersion === 'string' && raw.claudeCliVersion.trim()) next.claudeCliVersion = raw.claudeCliVersion.trim()
 	if (typeof raw.codexCliVersion === 'string' && raw.codexCliVersion.trim()) next.codexCliVersion = raw.codexCliVersion.trim()
 	if (typeof raw.codexDesktopVersion === 'string' && raw.codexDesktopVersion.trim()) next.codexDesktopVersion = raw.codexDesktopVersion.trim()
+	if (typeof raw.codexResponses === 'boolean') next.codexResponses = raw.codexResponses
+	if (typeof raw.codexToolCompatibility === 'boolean') next.codexToolCompatibility = raw.codexToolCompatibility
 	if (typeof raw.anthropicBeta === 'string' && raw.anthropicBeta.trim()) next.anthropicBeta = raw.anthropicBeta.trim()
 	if (typeof raw.opencodeVersion === 'string' && raw.opencodeVersion.trim()) next.opencodeVersion = raw.opencodeVersion.trim()
 	if (typeof raw.antigravityVersion === 'string' && raw.antigravityVersion.trim()) next.antigravityVersion = raw.antigravityVersion.trim()
@@ -203,6 +213,8 @@ export const ConfigSchema = z.object({
 	claudeCliVersion: z.string().default(DEFAULT_CLAUDE_CLI_VERSION).volatile(),
 	codexCliVersion: z.string().default(DEFAULT_CODEX_CLI_VERSION).volatile(),
 	codexDesktopVersion: z.string().default(DEFAULT_CODEX_DESKTOP_VERSION).volatile(),
+	codexResponses: z.boolean().default(false).volatile(),
+	codexToolCompatibility: z.boolean().default(false).volatile(),
 	anthropicBeta: z.string().default(DEFAULT_ANTHROPIC_BETA).volatile(),
 	opencodeVersion: z.string().default(DEFAULT_OPENCODE_VERSION).volatile(),
 	antigravityVersion: z.string().default(DEFAULT_ANTIGRAVITY_VERSION).volatile(),

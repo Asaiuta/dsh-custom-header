@@ -1,7 +1,7 @@
 {
   "name": "dsh-custom-header",
   "description": "Outbound LLM request modification for DeepSeek Harness (DSH) at the fetch transport layer: injects client-identity header presets (Codex / Claude Code / opencode / Google Antigravity), strips X-Stainless fingerprints, rewrites URLs and patches Anthropic bodies inline in the request — scope is limited to the providers listed in config.providers.",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "license": "MIT",
   "type": "module",
   "main": "lib/index.js",
@@ -43,10 +43,14 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "check": "npm run typecheck && npm run build"
+    "test": "node tests/fetch-pipeline.mjs && node tests/smoke.mjs && node tests/codex-responses.mjs && node tests/codex-tools.mjs && node tests/codex-tools-http.mjs",
+    "test:native-codex": "node tests/native-codex-capture.mjs --run --wire-baseline",
+    "test:codex-parity": "node tests/dsh-codex-parity.mjs --run",
+    "check": "npm run typecheck && npm run build && npm test"
   },
   "engines": {
-    "node": "^22.19 || >=24"
+    "node": "^22.19 || >=24",
+    "dsh": ">=0.4.0-rc.1 <0.5.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
@@ -65,9 +69,9 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.0.4",
-    "@deepseek-ai/dsh-llm": "0.2.0-rc.2",
-    "@deepseek-ai/schemastery": "3.18.4",
+    "@deepseek-ai/cordis": "4.3.0",
+    "@deepseek-ai/dsh-llm": "0.4.0-rc.1",
+    "@deepseek-ai/schemastery": "3.21.0",
     "@types/node": "^22.19.0",
     "@types/react": "^18.3.0",
     "@types/react-dom": "^18.3.0",
